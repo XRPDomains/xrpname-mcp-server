@@ -61,7 +61,7 @@ cp .env.example .env      # then edit .env: set XRPL_BUYER_SEED
 node buy.mjs alice.xrp    # buy a specific domain (pays in XRP)
 
 # Pay in RLUSD instead (wallet must already hold an RLUSD trustline + balance):
-PAY_CURRENCY=RLUSD node buy.mjs alice.xrp
+PAY_CURRENCY=RLUSD node buy.mjs alice.xrp   # or PAY_CURRENCY=USDC (when enabled)
 ```
 
 `buy.mjs` does everything: sends the request, handles the 402, signs the

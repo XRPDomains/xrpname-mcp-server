@@ -9,6 +9,7 @@ import { priceXrpFromTable, priceRlusd } from '../lib/pricing-source.js';
 import { searchUrl, profileUrl } from '../lib/web-fallback-url.js';
 import { toErrorResult } from '../lib/errors.js';
 import type { Deps } from '../types/deps.js';
+import { readOnly } from '../lib/tool-meta.js';
 
 const CONCURRENCY = 10;
 
@@ -31,6 +32,7 @@ export function registerCheckDomains(server: McpServer, deps: Deps): void {
           .max(25)
           .describe('List of domains to check. Each may include or omit the TLD; defaults to .xrp.'),
       },
+      annotations: readOnly('Check domains'),
     },
     async ({ domains }) => {
       try {

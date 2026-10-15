@@ -7,13 +7,14 @@
  * XRPL — same body the v3 web app sends, with adapter="x402".
  */
 
-export interface RlusdPaymentInfo {
+/** Locked terms for a USD-pegged IOU payment (RLUSD, USDC…). */
+export interface StablePaymentInfo {
   lockedRate: number; // XRP/USD locked at Payment time
   lockedAt: number; // unix seconds
-  lockedSource: string; // coingecko | bitstamp | bitfinex | cached
-  rlusdAmount: string; // decimal string, matches Payment Amount.value
-  rlusdIssuer: string; // pricing.json currencies.RLUSD.issuer
-  rlusdCurrencyCode: string; // pricing.json currencies.RLUSD.currency_code
+  lockedSource: string; // rate source id
+  amount: string; // decimal string, matches Payment Amount.value
+  issuer: string; // IOU issuer
+  currencyCode: string; // 40-hex currency code
 }
 
 export interface CreateOrderInput {
@@ -35,14 +36,14 @@ export interface CreateOrderInput {
   amount: number;
   /** Pre-discount base tier price for (domain, tld). */
   price: number;
-  /** "XRP" | "RLUSD". */
-  currency: 'XRP' | 'RLUSD';
+  /** Settlement asset. */
+  currency: 'XRP' | 'RLUSD' | 'USDC';
   /** Client session UUID (Pusher channel key). */
   uuid: string;
   /** Referral code, or '' if none. */
   refcode?: string;
-  /** Required when currency === 'RLUSD'. */
-  rlusd?: RlusdPaymentInfo;
+  /** Required when currency is a stable IOU (RLUSD/USDC). */
+  stable?: StablePaymentInfo;
 }
 
 /** Assemble the flat JSON body createOrder expects. */
@@ -75,14 +76,16 @@ export function buildCreateOrderPayload(input: CreateOrderInput): Record<string,
     payment_currency: input.currency,
   };
 
-  if (input.currency === 'RLUSD') {
-    if (!input.rlusd) throw new Error('createOrder: RLUSD payment requires rlusd payment info');
-    body.locked_rate = input.rlusd.lockedRate;
-    body.locked_at = input.rlusd.lockedAt;
-    body.locked_source = input.rlusd.lockedSource;
-    body.rlusd_amount = input.rlusd.rlusdAmount;
-    body.rlusd_issuer = input.rlusd.rlusdIssuer;
-    body.rlusd_currency_code = input.rlusd.rlusdCurrencyCode;
+  if (input.currency !== 'XRP') {
+    if (!input.stable) throw new Error(`createOrder: ${input.currency} payment requires stable payment info`);
+    // Field prefix mirrors the asset: rlusd_* (existing backend contract) / usdc_*.
+    const p = input.currency.toLowerCase();
+    body.locked_rate = input.stable.lockedRate;
+    body.locked_at = input.stable.lockedAt;
+    body.locked_source = input.stable.lockedSource;
+    body[`${p}_amount`] = input.stable.amount;
+    body[`${p}_issuer`] = input.stable.issuer;
+    body[`${p}_currency_code`] = input.stable.currencyCode;
   }
 
   return body;

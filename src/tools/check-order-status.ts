@@ -9,6 +9,7 @@ import { parseDomain } from '../lib/domain-validator.js';
 import { profileUrl } from '../lib/web-fallback-url.js';
 import { McpToolError, toErrorResult } from '../lib/errors.js';
 import type { Deps } from '../types/deps.js';
+import { readOnly } from '../lib/tool-meta.js';
 
 export function registerCheckOrderStatus(server: McpServer, deps: Deps): void {
   server.registerTool(
@@ -22,6 +23,7 @@ export function registerCheckOrderStatus(server: McpServer, deps: Deps): void {
       inputSchema: {
         domain: z.string().describe('The domain whose order to check, e.g. "alice.xrp".'),
       },
+      annotations: readOnly('Check order status'),
     },
     async ({ domain }) => {
       try {

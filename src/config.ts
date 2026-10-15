@@ -40,12 +40,12 @@ export interface X402Config {
   testPriceXrp: number;
 }
 
-export interface RlusdConfig {
-  /** Offer RLUSD as a second x402 asset alongside XRP. ON by default — the
-   *  merchant wallet has an RLUSD trustline to receive. Set X402_RLUSD_ENABLED=false
-   *  to disable (e.g. a fork whose payTo wallet has no RLUSD trustline). */
+/** A USD-pegged IOU offered as an x402 payment asset alongside XRP (RLUSD, USDC…).
+ *  Each needs the merchant payTo wallet to hold a trustline to the issuer to
+ *  RECEIVE, and the backend createOrder to accept that payment_currency. */
+export interface StableAssetConfig {
   enabled: boolean;
-  issuer: string; // RLUSD issuer (mainnet rMxCK…)
+  issuer: string; // IOU issuer (mainnet)
   currencyCode: string; // 40-hex currency code
 }
 
@@ -71,7 +71,8 @@ export interface Config {
   analytics: AnalyticsConfig;
   registration: RegistrationConfig;
   x402: X402Config;
-  rlusd: RlusdConfig;
+  rlusd: StableAssetConfig;
+  usdc: StableAssetConfig;
   gateway: GatewayConfig;
 }
 
@@ -127,6 +128,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       enabled: bool(env.X402_RLUSD_ENABLED, true),
       issuer: env.RLUSD_ISSUER ?? 'rMxCKbEDwqr76QuheSUMdEGf4B9xJ8m5De',
       currencyCode: env.RLUSD_CURRENCY_CODE ?? '524C555344000000000000000000000000000000',
+    },
+    // USDC (Circle, mainnet). OFF until (1) the merchant payTo wallet opens a
+    // USDC trustline and (2) the backend createOrder accepts payment_currency=USDC.
+    usdc: {
+      enabled: bool(env.X402_USDC_ENABLED, false),
+      issuer: env.USDC_ISSUER ?? 'rGm7WCVp9gb4jZHWTEtGUr4dd74z2XuWhE',
+      currencyCode: env.USDC_CURRENCY_CODE ?? '5553444300000000000000000000000000000000',
     },
     gateway: {
       enabled: bool(env.GATEWAY_ENABLED, true),

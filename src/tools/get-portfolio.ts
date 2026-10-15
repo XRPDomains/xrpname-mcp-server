@@ -19,6 +19,7 @@ import { profileUrl, myDomainsUrl } from '../lib/web-fallback-url.js';
 import { McpToolError, toErrorResult } from '../lib/errors.js';
 import type { PortfolioEntry } from '../lib/portfolio.js';
 import type { Deps } from '../types/deps.js';
+import { readOnly } from '../lib/tool-meta.js';
 
 export type PortfolioSort = 'recent' | 'length-asc' | 'length-desc' | 'name-asc';
 
@@ -183,6 +184,7 @@ export function registerGetPortfolio(server: McpServer, deps: Deps): void {
           .describe('Filter by TLD, e.g. ".xrp", ".xrpfi", ".rlusd", or "all".'),
         limit: z.number().int().min(1).max(200).default(50).describe('Max domains to return.'),
       },
+      annotations: readOnly('Get portfolio'),
     },
     async ({ address, sort, filter_tld, limit }) => {
       try {

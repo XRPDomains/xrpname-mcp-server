@@ -10,6 +10,7 @@ import { priceXrp } from '../lib/pricing.js';
 import { searchUrl } from '../lib/web-fallback-url.js';
 import { toErrorResult } from '../lib/errors.js';
 import type { Deps } from '../types/deps.js';
+import { readOnly } from '../lib/tool-meta.js';
 
 const DEFAULT_TLDS = ['xrp', 'xrpl', 'xrpfi', 'rlusd'];
 
@@ -74,6 +75,7 @@ export function registerRecommendDomain(server: McpServer, deps: Deps): void {
           .optional()
           .describe('TLDs to include (without dots), e.g. ["xrp","xrpfi"]. Omit for all.'),
       },
+      annotations: readOnly('Recommend domains', false),
     },
     async ({ query, limit, tlds }) => {
       try {

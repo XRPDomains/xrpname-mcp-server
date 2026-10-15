@@ -15,6 +15,7 @@ import { priceXrp } from '../lib/pricing.js';
 import { searchUrl, profileUrl } from '../lib/web-fallback-url.js';
 import { McpToolError, toErrorResult } from '../lib/errors.js';
 import type { Deps } from '../types/deps.js';
+import { readOnly } from '../lib/tool-meta.js';
 
 export function registerRegisterDomain(server: McpServer, deps: Deps): void {
   server.registerTool(
@@ -29,6 +30,7 @@ export function registerRegisterDomain(server: McpServer, deps: Deps): void {
         domain: z.string().describe('The domain to register, e.g. "coolname.xrpfi".'),
         refcode: z.string().optional().describe('Optional referral code to embed in the registration link.'),
       },
+      annotations: readOnly('Register domain (returns a signing link)'),
     },
     async ({ domain, refcode }) => {
       try {

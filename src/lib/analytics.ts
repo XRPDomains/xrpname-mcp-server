@@ -208,7 +208,7 @@ export interface X402Event {
   kind: 'register' | 'pay';
   item: string; // domain (register) or projectId (pay)
   amountXrp: number; // XRP-equivalent of the payment (for XRP-equiv aggregates)
-  currency?: 'XRP' | 'RLUSD'; // asset actually settled (defaults to XRP)
+  currency?: 'XRP' | 'RLUSD' | 'USDC'; // asset actually settled (defaults to XRP)
   amount?: number; // amount paid in `currency` (e.g. RLUSD value, or XRP value)
   payer: string; // shortened rXXXX…XXXX
   tx: string; // settled payment tx hash (public on-ledger)
@@ -484,12 +484,12 @@ export class Analytics {
     payTo?: string | null;
     country?: string | null;
     ip?: string | null;
-    currency?: 'XRP' | 'RLUSD';
+    currency?: 'XRP' | 'RLUSD' | 'USDC';
     amountPaid?: number | null; // amount in `currency`; defaults to amountXrp
   }): void {
     if (!this.enabled) return;
     const x = (this.store.x402 = this.store.x402 ?? { payments: 0, xrpDrops: 0, minted: 0, recent: [] });
-    const cur: 'XRP' | 'RLUSD' = evt.currency === 'RLUSD' ? 'RLUSD' : 'XRP';
+    const cur: 'XRP' | 'RLUSD' | 'USDC' = evt.currency && evt.currency !== 'XRP' ? evt.currency : 'XRP';
     const paid = evt.amountPaid != null ? evt.amountPaid : evt.amountXrp || 0;
     const dropsAdd = Math.max(0, Math.round((evt.amountXrp || 0) * 1_000_000));
     x.payments += 1;
@@ -503,9 +503,11 @@ export class Analytics {
       if (ps.length > 2000) ps.splice(0, ps.length - 2000);
     }
     const dayK = new Date().toISOString().slice(0, 10);
-    // Volume is tracked per-asset so "XRP settled" stays pure XRP and RLUSD has
-    // its own total — the XRP-equiv (amountXrp) is kept on the event for context.
-    if (cur === 'RLUSD') {
+    // Volume is tracked per-asset so "XRP settled" stays pure XRP; USD-pegged
+    // stables (RLUSD/USDC) share one USD-cents total — the XRP-equiv (amountXrp)
+    // is kept on the event for context, and the event's `currency` keeps the
+    // exact asset for the per-row badge.
+    if (cur !== 'XRP') {
       x.rlusdCents = (x.rlusdCents ?? 0) + Math.max(0, Math.round(paid * 100));
       x.rlusdPayments = (x.rlusdPayments ?? 0) + 1;
     } else {

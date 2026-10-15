@@ -20,6 +20,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { myDomainsUrl } from '../lib/web-fallback-url.js';
 import { McpToolError, toErrorResult } from '../lib/errors.js';
 import type { Deps } from '../types/deps.js';
+import { readOnly } from '../lib/tool-meta.js';
 
 export interface PendingOffer {
   domain: string | null;
@@ -130,6 +131,7 @@ export function registerGetPendingOffers(server: McpServer, deps: Deps): void {
           .string()
           .describe('XRPL r... address of the wallet to query (e.g. "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe").'),
       },
+      annotations: readOnly('Get pending offers'),
     },
     async ({ address }) => {
       try {

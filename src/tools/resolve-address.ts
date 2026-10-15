@@ -12,6 +12,7 @@ import { profileUrl, searchUrl } from '../lib/web-fallback-url.js';
 import { McpToolError, toErrorResult } from '../lib/errors.js';
 import type { PortfolioEntry } from '../lib/portfolio.js';
 import type { Deps } from '../types/deps.js';
+import { readOnly } from '../lib/tool-meta.js';
 
 /** Trailing `.tld` of a domain (lowercased), or '' if none. */
 function tldOf(domain: string): string {
@@ -69,6 +70,7 @@ export function registerResolveAddress(server: McpServer, deps: Deps): void {
           .default(100)
           .describe('Maximum number of domains to return (cap 200).'),
       },
+      annotations: readOnly('Resolve address'),
     },
     async ({ address, include_history, limit }) => {
       try {

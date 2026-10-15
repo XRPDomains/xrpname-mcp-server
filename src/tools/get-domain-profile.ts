@@ -9,6 +9,7 @@ import { parseDomain } from '../lib/domain-validator.js';
 import { profileUrl } from '../lib/web-fallback-url.js';
 import { McpToolError, toErrorResult } from '../lib/errors.js';
 import type { Deps } from '../types/deps.js';
+import { readOnly } from '../lib/tool-meta.js';
 
 export interface HistoryEvent {
   owner: string | null;
@@ -55,6 +56,7 @@ export function registerGetDomainProfile(server: McpServer, deps: Deps): void {
           .default(false)
           .describe('Include the on-chain ownership timeline (transfers, marketplace sales).'),
       },
+      annotations: readOnly('Get domain profile'),
     },
     async ({ domain, include_history }) => {
       try {

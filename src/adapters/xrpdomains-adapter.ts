@@ -48,13 +48,13 @@ export function createXrpDomainsAdapter(deps: Deps): MintAdapter {
       return { available, priceXrp: net, grossXrp: gross };
     },
 
-    async fulfil({ item, payer, paymentTx, priceXrp: net, grossXrp, currency = 'XRP', rlusd }: FulfilInput): Promise<MintResult> {
-      const isRlusd = currency === 'RLUSD' && !!rlusd;
-      // For RLUSD, amount is the locked RLUSD figure the payer sent on-chain and
+    async fulfil({ item, payer, paymentTx, priceXrp: net, grossXrp, currency = 'XRP', stable }: FulfilInput): Promise<MintResult> {
+      const isStable = currency !== 'XRP' && !!stable;
+      // For a stable IOU, amount is the locked figure the payer sent on-chain and
       // price is the pre-discount tier converted at the same locked rate — both in
-      // RLUSD so the backend's amount/price checks line up with payment_currency.
-      const amount = isRlusd ? Number(rlusd!.rlusdAmount) : net;
-      const price = isRlusd ? Math.round(grossXrp * rlusd!.lockedRate * 100) / 100 : grossXrp;
+      // the IOU so the backend's amount/price checks line up with payment_currency.
+      const amount = isStable ? Number(stable!.amount) : net;
+      const price = isStable ? Math.round(grossXrp * stable!.lockedRate * 100) / 100 : grossXrp;
       const order = await deps.api.createOrder(
         buildCreateOrderPayload({
           domain: item,
@@ -65,9 +65,9 @@ export function createXrpDomainsAdapter(deps: Deps): MintAdapter {
           network: registration.network,
           amount,
           price,
-          currency: isRlusd ? 'RLUSD' : 'XRP',
+          currency: isStable ? currency : 'XRP',
           uuid: randomUUID(),
-          rlusd: isRlusd ? rlusd : undefined,
+          stable: isStable ? stable : undefined,
         }),
       );
       return {

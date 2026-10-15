@@ -14,6 +14,7 @@ import { parseDomain } from '../lib/domain-validator.js';
 import { myDomainsUrl } from '../lib/web-fallback-url.js';
 import { McpToolError, toErrorResult } from '../lib/errors.js';
 import type { Deps } from '../types/deps.js';
+import { readOnly } from '../lib/tool-meta.js';
 
 export function registerSetPrimaryDomain(server: McpServer, deps: Deps): void {
   server.registerTool(
@@ -28,6 +29,7 @@ export function registerSetPrimaryDomain(server: McpServer, deps: Deps): void {
       inputSchema: {
         domain: z.string().describe('The domain to set as primary, e.g. "alice.xrp".'),
       },
+      annotations: readOnly('Set primary domain (returns a signing link)'),
     },
     async ({ domain }) => {
       try {

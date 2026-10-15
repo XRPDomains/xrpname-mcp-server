@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toErrorResult } from '../lib/errors.js';
 import type { Deps } from '../types/deps.js';
+import { readOnly } from '../lib/tool-meta.js';
 
 export function registerCheckTxStatus(server: McpServer, deps: Deps): void {
   server.registerTool(
@@ -20,6 +21,7 @@ export function registerCheckTxStatus(server: McpServer, deps: Deps): void {
           .regex(/^[A-Fa-f0-9]{64}$/, 'must be a 64-char hex transaction hash')
           .describe('64-character hex XRPL transaction hash'),
       },
+      annotations: readOnly('Check transaction status'),
     },
     async ({ tx_hash }) => {
       try {

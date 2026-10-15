@@ -111,6 +111,7 @@ export const STATS_HTML = `<!doctype html>
   .cur{font-size:11px;font-weight:600;letter-spacing:.3px;padding:1px 6px;border-radius:5px;border:1px solid transparent;vertical-align:1px}
   .cur.xrp{color:var(--accent);border-color:rgba(51,187,255,.3);background:rgba(51,187,255,.08)}
   .cur.rlusd{color:#4ade80;border-color:rgba(74,222,128,.32);background:rgba(74,222,128,.1)}
+  .cur.usdc{color:#60a5fa;border-color:rgba(96,165,250,.32);background:rgba(96,165,250,.1)}
   .geo{display:inline-flex;align-items:center;gap:7px;font-size:13px;white-space:nowrap}
   .flagimg{height:13px;width:auto;border-radius:2px;box-shadow:0 0 0 1px rgba(255,255,255,.1);display:block}
   .ipline{font-size:11px;color:var(--muted);margin-top:3px}
@@ -337,7 +338,7 @@ export const STATS_HTML = `<!doctype html>
       var tx=e.tx?'<a class="mono" href="https://livenet.xrpl.org/transactions/'+esc(e.tx)+'" target="_blank" rel="noopener">'+esc(String(e.tx).slice(0,10))+'…</a>':'—';
       var cur=e.currency||'XRP';
       var amt=(e.amount!=null?e.amount:e.amountXrp);
-      var curCls=cur==='RLUSD'?'cur rlusd':'cur xrp';
+      var curCls=cur==='XRP'?'cur xrp':cur==='USDC'?'cur usdc':'cur rlusd';
       return '<tr><td data-l="When" style="color:var(--muted)">'+ago(e.ts)+'</td>'+
         '<td data-l="Item">'+kindPill+' '+item+'</td>'+
         '<td data-l="Amount" class="num">'+fx(amt)+' <span class="'+curCls+'">'+esc(cur)+'</span></td>'+

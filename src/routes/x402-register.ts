@@ -22,7 +22,7 @@ import { priceXrp } from '../lib/pricing.js';
 import { priceRlusd } from '../lib/pricing-source.js';
 import { createXrpDomainsAdapter } from '../adapters/xrpdomains-adapter.js';
 import type { MintAdapter } from '../lib/mint-adapter.js';
-import type { RlusdPaymentInfo } from '../lib/create-order.js';
+import type { StablePaymentInfo } from '../lib/create-order.js';
 import {
   buildChallenge,
   buildRequirement,
@@ -37,48 +37,58 @@ import {
 import type { Deps } from '../types/deps.js';
 import type { Analytics } from '../lib/analytics.js';
 
-/** x402 max-timeout for a register quote (seconds) — also the RLUSD lock TTL. */
+/** x402 max-timeout for a register quote (seconds) — also the stable lock TTL. */
 const X402_MAX_TIMEOUT = 600;
 
-/** Server-locked RLUSD quote, cached by invoiceId so settle uses OUR figure
- *  (rate + amount), never the client-echoed one (which could underpay). */
-interface RlusdLock {
-  rlusdAmount: string; // decimal string, 2dp
+/** Server-locked USD-stable quote, cached by invoiceId so settle uses OUR figure
+ *  (rate + amount), never the client-echoed one (which could underpay). The USD
+ *  amount is the same for every stable asset (RLUSD/USDC are both USD-pegged);
+ *  the chosen asset's issuer/currency is resolved from config at settle. */
+interface StableLock {
+  amount: string; // decimal USD string, 2dp
   lockedRate: number; // XRP/USD at 402 time
   lockedAt: number; // unix seconds
   lockedSource: string;
 }
 
 export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: Analytics): void {
-  const { x402, rlusd, registration, webBase, basePriceXrp, discountPercent } = deps.config;
+  const { x402, rlusd, usdc, registration, webBase, basePriceXrp, discountPercent } = deps.config;
   const resourceUrl = webBase + '/mcp/x402/register';
 
-  // Build the RLUSD payment option for a given net XRP price and lock the quote
-  // (amount + rate) in the cache keyed by invoiceId. The lock is what settle
-  // trusts — never the client-echoed amount — so a client can't underpay by
-  // sending a stale/low RLUSD figure. Returns null when RLUSD is off or no live
-  // XRP/USD rate is available (XRP-only 402 in that case).
-  async function rlusdAccept(netXrp: number, invoiceId: string): Promise<PaymentRequirement | null> {
-    if (!rlusd.enabled) return null;
+  // Enabled USD-pegged IOU assets offered alongside XRP (payer picks in accepts[]).
+  const stableAssets = [
+    { currency: 'RLUSD' as const, ...rlusd },
+    { currency: 'USDC' as const, ...usdc },
+  ].filter((s) => s.enabled);
+
+  // Build one PaymentRequirement per enabled stable asset for a given net XRP
+  // price, and lock the quote (USD amount + rate) in the cache keyed by invoiceId.
+  // The lock is what settle trusts — never the client-echoed amount — so a client
+  // can't underpay with a stale/low figure. Returns [] when no stable asset is
+  // enabled or no live XRP/USD rate is available (XRP-only 402 in that case).
+  async function stableAccepts(netXrp: number, invoiceId: string): Promise<PaymentRequirement[]> {
+    if (!stableAssets.length) return [];
     const table = await deps.api.getPricing().catch(() => null);
-    if (!table) return null;
+    if (!table) return [];
     const rate = await deps.api.getXrpUsdRate(table).catch(() => null);
-    if (!rate) return null;
-    const amountStr = priceRlusd(netXrp, rate).toFixed(2);
-    const lock: RlusdLock = {
-      rlusdAmount: amountStr,
+    if (!rate) return [];
+    const amountStr = priceRlusd(netXrp, rate).toFixed(2); // USD amount — same for every stable
+    const lock: StableLock = {
+      amount: amountStr,
       lockedRate: rate,
       lockedAt: Math.floor(Date.now() / 1000),
       lockedSource: 'mcp',
     };
     await deps.cache.set(`x402q:${invoiceId}`, lock, X402_MAX_TIMEOUT);
-    return buildRequirement(
-      registration.network,
-      registration.contractAddress,
-      { asset: rlusd.currencyCode, amount: amountStr, issuer: rlusd.issuer },
-      invoiceId,
-      x402.sourceTag,
-      X402_MAX_TIMEOUT,
+    return stableAssets.map((s) =>
+      buildRequirement(
+        registration.network,
+        registration.contractAddress,
+        { asset: s.currencyCode, amount: amountStr, issuer: s.issuer },
+        invoiceId,
+        x402.sourceTag,
+        X402_MAX_TIMEOUT,
+      ),
     );
   }
 
@@ -90,7 +100,7 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
     const sampleXrp = x402.testPriceXrp > 0 ? x402.testPriceXrp : priceXrp(5, false, { basePriceXrp, discountPercent });
     const amountDrops = String(Math.round(sampleXrp * 1_000_000));
     const invoiceId = makeInvoiceId('sample', randomUUID());
-    const rl = await rlusdAccept(sampleXrp, invoiceId);
+    const stableReqs = await stableAccepts(sampleXrp, invoiceId);
     const challenge = buildChallenge({
       network: registration.network,
       payTo: registration.contractAddress,
@@ -98,8 +108,8 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
       invoiceId,
       sourceTag: x402.sourceTag,
       resourceUrl,
-      description: 'Register an XRPName domain (.xrp/.xrpl/.xrpfi/.rlusd) via x402. Pay in XRP or RLUSD. POST { domain } for the exact per-domain price; this is a representative quote.',
-      extraAccepts: rl ? [rl] : undefined,
+      description: 'Register an XRPName domain (.xrp/.xrpl/.xrpfi/.rlusd) via x402. Pay in XRP or a USD stablecoin (RLUSD/USDC). POST { domain } for the exact per-domain price; this is a representative quote.',
+      extraAccepts: stableReqs.length ? stableReqs : undefined,
     });
     reply.header('PAYMENT-REQUIRED', encodeHeader(challenge));
     return reply.code(402).send({ ...challenge, note: 'POST { domain } to register a specific domain at its exact price.' });
@@ -148,7 +158,7 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
     const sigHeader = req.headers['payment-signature'];
     if (!sigHeader) {
       const invoiceId = makeInvoiceId(item, randomUUID());
-      const rl = await rlusdAccept(net, invoiceId);
+      const stableReqs = await stableAccepts(net, invoiceId);
       const challenge = buildChallenge({
         network: registration.network,
         payTo: registration.contractAddress,
@@ -157,7 +167,7 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
         sourceTag: x402.sourceTag,
         resourceUrl,
         description: `${adapter.label} ${item} (${net} XRP)`,
-        extraAccepts: rl ? [rl] : undefined,
+        extraAccepts: stableReqs.length ? stableReqs : undefined,
       });
       reply.header('PAYMENT-REQUIRED', encodeHeader(challenge));
       // Body mirrors the PAYMENT-REQUIRED header (full x402 v2 PaymentRequired,
@@ -166,7 +176,7 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
         ...challenge,
         domain: item,
         price_xrp: net,
-        ...(rl ? { price_rlusd: Number(rl.amount) } : {}),
+        ...(stableReqs[0] ? { price_usd: Number(stableReqs[0].amount) } : {}),
       });
     }
 
@@ -180,34 +190,35 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
     // cached lock (server-generated amount + rate), not the client-echoed amount.
     const clientInvoiceId = String((sig.accepted?.extra as { invoiceId?: unknown } | undefined)?.invoiceId ?? '');
     const chosenAsset = String(sig.accepted?.asset ?? 'XRP');
-    const payWithRlusd = chosenAsset !== 'XRP';
+    const payWithStable = chosenAsset !== 'XRP';
 
     let requirement: PaymentRequirement | undefined;
-    let rlusdInfo: RlusdPaymentInfo | undefined;
-    if (payWithRlusd) {
-      if (!rlusd.enabled || chosenAsset !== rlusd.currencyCode) {
-        return reply.code(400).send({ error: 'UNSUPPORTED_ASSET', asset: chosenAsset });
-      }
-      const lock = await deps.cache.get<RlusdLock>(`x402q:${clientInvoiceId}`);
+    let stableInfo: StablePaymentInfo | undefined;
+    let chosenCurrency: 'XRP' | 'RLUSD' | 'USDC' = 'XRP';
+    if (payWithStable) {
+      const s = stableAssets.find((a) => a.currencyCode === chosenAsset);
+      if (!s) return reply.code(400).send({ error: 'UNSUPPORTED_ASSET', asset: chosenAsset });
+      chosenCurrency = s.currency;
+      const lock = await deps.cache.get<StableLock>(`x402q:${clientInvoiceId}`);
       if (!lock) {
         analytics?.recordX402Refusal({ kind: 'register', item, reason: 'QUOTE_EXPIRED', amountXrp: net, country: cfCountry, ip: cfIp });
-        return reply.code(402).send({ error: 'QUOTE_EXPIRED', detail: 'RLUSD quote lock expired — request a fresh 402.' });
+        return reply.code(402).send({ error: 'QUOTE_EXPIRED', detail: `${s.currency} quote lock expired — request a fresh 402.` });
       }
       requirement = buildRequirement(
         registration.network,
         registration.contractAddress,
-        { asset: rlusd.currencyCode, amount: lock.rlusdAmount, issuer: rlusd.issuer },
+        { asset: s.currencyCode, amount: lock.amount, issuer: s.issuer },
         clientInvoiceId,
         x402.sourceTag,
         X402_MAX_TIMEOUT,
       );
-      rlusdInfo = {
+      stableInfo = {
         lockedRate: lock.lockedRate,
         lockedAt: lock.lockedAt,
         lockedSource: lock.lockedSource,
-        rlusdAmount: lock.rlusdAmount,
-        rlusdIssuer: rlusd.issuer,
-        rlusdCurrencyCode: rlusd.currencyCode,
+        amount: lock.amount,
+        issuer: s.issuer,
+        currencyCode: s.currencyCode,
       };
     } else {
       [requirement] = buildChallenge({
@@ -246,8 +257,8 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
         paymentTx,
         priceXrp: net,
         grossXrp: gross,
-        currency: payWithRlusd ? 'RLUSD' : 'XRP',
-        rlusd: rlusdInfo,
+        currency: chosenCurrency,
+        stable: stableInfo,
       });
     } catch (err) {
       mint = { ok: false, nftokenId: null, offerId: null, mintTx: null, raw: String((err as Error).message) };
@@ -275,8 +286,8 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
       payTo: registration.contractAddress,
       country: cfCountry,
       ip: cfIp,
-      currency: payWithRlusd ? 'RLUSD' : 'XRP',
-      amountPaid: payWithRlusd && rlusdInfo ? Number(rlusdInfo.rlusdAmount) : net,
+      currency: chosenCurrency,
+      amountPaid: payWithStable && stableInfo ? Number(stableInfo.amount) : net,
     });
 
     reply.header(
@@ -287,8 +298,8 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
       minted: true,
       domain: item,
       owner: payer,
-      paid_currency: payWithRlusd ? 'RLUSD' : 'XRP',
-      ...(payWithRlusd && rlusdInfo ? { paid_rlusd: rlusdInfo.rlusdAmount, locked_rate: rlusdInfo.lockedRate } : {}),
+      paid_currency: chosenCurrency,
+      ...(payWithStable && stableInfo ? { paid_amount: stableInfo.amount, locked_rate: stableInfo.lockedRate } : {}),
       nftoken_id: mint.nftokenId,
       offer_id: mint.offerId,
       mint_tx: mint.mintTx,

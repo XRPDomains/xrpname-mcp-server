@@ -78,7 +78,7 @@ export function registerGetDomainProfile(server: McpServer, deps: Deps): void {
           history: include_history ? mapHistory(record.history ?? []) : null,
           profile_url: profileUrl(parsed.domain, { webBase: deps.config.webBase }),
         };
-        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], structuredContent: payload };
       } catch (err) {
         return toErrorResult(err);
       }

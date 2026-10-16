@@ -97,7 +97,7 @@ export function registerCheckDomains(server: McpServer, deps: Deps): void {
           results,
           invalid_domains: invalid.map((i) => ({ input: i.input, reason: i.reason })),
         };
-        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], structuredContent: payload };
       } catch (err) {
         return toErrorResult(err);
       }

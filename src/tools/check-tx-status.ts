@@ -26,7 +26,10 @@ export function registerCheckTxStatus(server: McpServer, deps: Deps): void {
     async ({ tx_hash }) => {
       try {
         const result = await deps.xrpl.getTxStatus(tx_hash.toUpperCase());
-        return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          structuredContent: result as unknown as Record<string, unknown>,
+        };
       } catch (err) {
         return toErrorResult(err);
       }

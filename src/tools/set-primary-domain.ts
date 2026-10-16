@@ -45,7 +45,7 @@ export function registerSetPrimaryDomain(server: McpServer, deps: Deps): void {
             'The website submits the change and your connected wallet signs it there — no key or ' +
             'transaction passes through this server. You must already own the domain.',
         };
-        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], structuredContent: payload };
       } catch (err) {
         return toErrorResult(err);
       }

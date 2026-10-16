@@ -66,7 +66,7 @@ export function registerCheckOrderStatus(server: McpServer, deps: Deps): void {
           profile_url: profileUrl(parsed.domain, { webBase: deps.config.webBase }),
           raw: order,
         };
-        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], structuredContent: payload };
       } catch (err) {
         return toErrorResult(err);
       }

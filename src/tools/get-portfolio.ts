@@ -207,7 +207,7 @@ export function registerGetPortfolio(server: McpServer, deps: Deps): void {
           reportedTotal: pf.reportedTotal,
           truncated: pf.truncated,
         });
-        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], structuredContent: payload };
       } catch (err) {
         return toErrorResult(err);
       }

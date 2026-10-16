@@ -90,7 +90,7 @@ export function registerRecommendDomain(server: McpServer, deps: Deps): void {
           webBase: deps.config.webBase,
         });
         return {
-          content: [{ type: 'text', text: JSON.stringify({ query, count: suggestions.length, suggestions }, null, 2) }],
+          content: [{ type: 'text', text: JSON.stringify({ query, count: suggestions.length, suggestions }, null, 2) }], structuredContent: { query, count: suggestions.length, suggestions },
         };
       } catch (err) {
         return toErrorResult(err);

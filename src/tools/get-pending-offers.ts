@@ -150,7 +150,7 @@ export function registerGetPendingOffers(server: McpServer, deps: Deps): void {
           pending.outgoing,
           myDomainsUrl({ webBase: deps.config.webBase }),
         );
-        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], structuredContent: payload };
       } catch (err) {
         return toErrorResult(err);
       }

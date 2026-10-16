@@ -78,7 +78,7 @@ export function registerRegisterDomain(server: McpServer, deps: Deps): void {
             'and your connected wallet signs the payment there — no key or payment passes through this server. ' +
             `Estimated price shown is ~price_xrp XRP (final amount is confirmed on the website).`,
         };
-        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], structuredContent: payload };
       } catch (err) {
         return toErrorResult(err);
       }

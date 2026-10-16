@@ -131,6 +131,9 @@ export function registerResolveAddress(server: McpServer, deps: Deps): void {
   );
 }
 
-function json(payload: unknown): { content: { type: 'text'; text: string }[] } {
-  return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+function json(payload: Record<string, unknown>): {
+  content: { type: 'text'; text: string }[];
+  structuredContent: Record<string, unknown>;
+} {
+  return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], structuredContent: payload };
 }

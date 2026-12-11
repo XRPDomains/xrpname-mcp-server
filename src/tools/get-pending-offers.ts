@@ -20,6 +20,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { myDomainsUrl } from '../lib/web-fallback-url.js';
 import { McpToolError, toErrorResult } from '../lib/errors.js';
 import type { Deps } from '../types/deps.js';
+import type { ChainId } from '../providers/types.js';
+import { chainFilterSchema, chainReport, jsonResult } from './_shared.js';
 import { readOnly } from '../lib/tool-meta.js';
 
 export interface PendingOffer {
@@ -44,7 +46,7 @@ export interface PendingMint {
 }
 
 const DOMAIN_KEYS = ['domain', 'name', 'Domain', 'Name'];
-const NFT_ID_KEYS = ['nftoken_id', 'nftokenId', 'NFTokenID', 'nftid'];
+const NFT_ID_KEYS = ['nftoken_id', 'nftokenId', 'NFTokenID', 'nftid', 'uritoken_id', 'uritokenId'];
 const OFFER_ID_KEYS = ['offer_id', 'offerId', 'nft_offer_index', 'NFTokenOfferID', 'index'];
 const AMOUNT_KEYS = ['amount_drops', 'amount', 'Amount'];
 const EXPIRATION_KEYS = ['expiration', 'Expiration', 'expires_at'];
@@ -121,36 +123,63 @@ export function registerGetPendingOffers(server: McpServer, deps: Deps): void {
     'get_pending_offers',
     {
       description:
-        'Get all pending XRPL domain operations for a wallet — incoming offers (someone offered the ' +
-        'wallet a domain), outgoing offers (the wallet listed a domain), and paid-but-not-yet-minted ' +
-        'orders the user can still complete. ' +
-        'Use when the user asks "do I have any pending transfers?", "what offers are waiting on me?", ' +
-        'or before suggesting an accept/cancel/continue-mint action. Requires an XRPL r... address.',
+        'Get all pending domain operations for a wallet on every supported chain - incoming offers ' +
+        '(someone offered the wallet a domain, or a purchased .xah name waiting to be claimed), outgoing ' +
+        'offers (the wallet listed a domain), and paid-but-not-yet-minted XRPL orders the user can still ' +
+        'complete. Each item carries its chain. Use when the user asks "do I have any pending transfers?", ' +
+        '"what offers are waiting on me?", or before suggesting an accept/cancel/continue-mint action. ' +
+        'Requires an r... address.',
       inputSchema: {
         address: z
           .string()
-          .describe('XRPL r... address of the wallet to query (e.g. "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe").'),
+          .describe('r... address of the wallet to query (e.g. "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe").'),
+        chain: chainFilterSchema(deps),
       },
       annotations: readOnly('Get pending offers'),
     },
-    async ({ address }) => {
+    async ({ address, chain }) => {
       try {
         if (!isValidClassicAddress(address)) {
           throw new McpToolError(
             'INVALID_INPUT',
-            `"${address}" is not a valid XRPL classic address. Expected an r... address.`,
+            `"${address}" is not a valid classic address. Expected an r... address.`,
           );
         }
 
-        const pending = await deps.api.getPendingDomains(address);
-        const payload = buildPendingPayload(
+        const fan = await deps.providers.fanOut(chain as ChainId | 'all', (p) => p.getPendingOps(address));
+        if (fan.results.length === 0 && fan.errors.length > 0) {
+          throw new McpToolError('BACKEND_UNAVAILABLE', fan.errors.map((e) => `${e.brand}: ${e.error}`).join(' | '));
+        }
+
+        const mint: Array<PendingMint & { chain: string }> = [];
+        const incoming: Array<PendingOffer & { chain: string }> = [];
+        const outgoing: Array<PendingOffer & { chain: string }> = [];
+        const manageUrls: Record<string, string | null> = {};
+        for (const { provider, value } of fan.results) {
+          const manage = provider.links.manage();
+          manageUrls[provider.chain] = manage;
+          const part = buildPendingPayload(address, value.mint, value.incoming, value.outgoing, manage ?? '');
+          const tag = <T,>(x: T) => ({ ...x, chain: provider.chain });
+          mint.push(...part.mint.map(tag));
+          incoming.push(...part.incoming.map(tag));
+          outgoing.push(...part.outgoing.map(tag));
+        }
+
+        return jsonResult({
           address,
-          pending.mint,
-          pending.incoming,
-          pending.outgoing,
-          myDomainsUrl({ webBase: deps.config.webBase }),
-        );
-        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], structuredContent: payload };
+          mint,
+          incoming,
+          outgoing,
+          counts: {
+            mint: mint.length,
+            incoming: incoming.length,
+            outgoing: outgoing.length,
+            total: mint.length + incoming.length + outgoing.length,
+          },
+          manage_url: manageUrls.xrpl ?? myDomainsUrl({ webBase: deps.config.webBase }),
+          manage_urls: manageUrls,
+          chains: chainReport(fan, (v) => v.mint.length + v.incoming.length + v.outgoing.length),
+        });
       } catch (err) {
         return toErrorResult(err);
       }

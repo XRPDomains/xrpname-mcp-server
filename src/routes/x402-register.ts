@@ -18,7 +18,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { priceXrp } from '../lib/pricing.js';
+import { priceXrpFromTable } from '../lib/pricing-source.js';
 import { priceRlusd } from '../lib/pricing-source.js';
 import { createXrpDomainsAdapter } from '../adapters/xrpdomains-adapter.js';
 import type { MintAdapter } from '../lib/mint-adapter.js';
@@ -52,7 +52,7 @@ interface StableLock {
 }
 
 export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: Analytics): void {
-  const { x402, rlusd, usdc, registration, webBase, basePriceXrp, discountPercent } = deps.config;
+  const { x402, rlusd, usdc, registration, webBase } = deps.config;
   const resourceUrl = webBase + '/mcp/x402/register';
 
   // Enabled USD-pegged IOU assets offered alongside XRP (payer picks in accepts[]).
@@ -97,7 +97,11 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
   // POST { domain } below (per-domain price). This quote is not completable via GET.
   app.get('/mcp/x402/register', async (_req, reply) => {
     if (!x402.enabled) return reply.code(404).send({ error: 'NOT_ENABLED' });
-    const sampleXrp = x402.testPriceXrp > 0 ? x402.testPriceXrp : priceXrp(5, false, { basePriceXrp, discountPercent });
+    // Representative quote: a 5-character .xrp name at the current site price.
+    const sampleXrp =
+      x402.testPriceXrp > 0
+        ? x402.testPriceXrp
+        : (priceXrpFromTable(await deps.api.getPricing(), '.xrp', 5, false) ?? 0);
     const amountDrops = String(Math.round(sampleXrp * 1_000_000));
     const invoiceId = makeInvoiceId('sample', randomUUID());
     const stableReqs = await stableAccepts(sampleXrp, invoiceId);

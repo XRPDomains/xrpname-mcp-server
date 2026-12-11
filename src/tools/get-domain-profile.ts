@@ -5,9 +5,8 @@
  */
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { parseDomain } from '../lib/domain-validator.js';
-import { profileUrl } from '../lib/web-fallback-url.js';
-import { McpToolError, toErrorResult } from '../lib/errors.js';
+import { toErrorResult } from '../lib/errors.js';
+import { jsonResult } from './_shared.js';
 import type { Deps } from '../types/deps.js';
 import { readOnly } from '../lib/tool-meta.js';
 
@@ -44,41 +43,45 @@ export function registerGetDomainProfile(server: McpServer, deps: Deps): void {
     'get_domain_profile',
     {
       description:
-        'Get the full public profile of a single XRPL domain — owner, NFT token ID, metadata, ' +
-        'avatar, fullname, description, social handles, linked chain addresses, and optionally ' +
+        'Get the full public profile of a single domain - owner, token ID, profile records ' +
+        '(avatar, description, social handles...), linked chain addresses, and for XRPL names optionally ' +
         'the on-chain ownership history (pass include_history=true). ' +
-        'Use when the user asks "show me X.xrp", "what does X.xrp link to?", "who owns X.xrp?", ' +
+        `Supported TLDs: ${deps.providers.describeTlds()}. ` +
+        'Use when the user asks "show me X.xrp", "what does X.xah link to?", "who owns X.xrp?", ' +
         'or "show me the history of X.xrp". Returns null fields gracefully if no profile is set.',
       inputSchema: {
-        domain: z.string().describe('Domain to look up, e.g. "alice.xrp"'),
+        domain: z.string().describe('Domain to look up, e.g. "alice.xrp" or "alice.xah"'),
         include_history: z
           .boolean()
           .default(false)
-          .describe('Include the on-chain ownership timeline (transfers, marketplace sales).'),
+          .describe('Include the on-chain ownership timeline (transfers, marketplace sales). XRPL names only.'),
       },
       annotations: readOnly('Get domain profile'),
     },
     async ({ domain, include_history }) => {
       try {
-        const parsed = parseDomain(domain);
-        if (!parsed.ok) {
-          throw new McpToolError(
-            'INVALID_INPUT',
-            `Domain "${domain}" is not valid — ${parsed.reason}. Must end in .xrp, .xrpl, .xrpfi, or .rlusd.`,
-          );
-        }
-        const record = await deps.api.getAddress(parsed.domain, include_history);
-        const payload = {
-          domain: parsed.domain,
-          exists: !!record.owner,
+        await deps.providers.refresh();
+        const name = deps.providers.require(domain);
+        const p = name.provider;
+        const wantHistory = include_history && p.supportsHistory;
+        const record = await p.getProfile(name, { includeHistory: wantHistory });
+        const payload: Record<string, unknown> = {
+          domain: name.domain,
+          chain: p.chain,
+          exists: record.exists,
           owner: record.owner,
-          nftoken_id: record.nftokenId,
+          token_id: record.token_id,
+          ...(record.extra ?? {}),
           profile: record.profile,
           addresses: record.addresses,
-          history: include_history ? mapHistory(record.history ?? []) : null,
-          profile_url: profileUrl(parsed.domain, { webBase: deps.config.webBase }),
+          // History rows are in the XRPName backend format (only provider with history today).
+          history: wantHistory ? mapHistory(record.history ?? []) : null,
+          profile_url: p.links.profile(name.domain),
         };
-        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], structuredContent: payload };
+        if (include_history && !p.supportsHistory) {
+          payload.note = `Ownership history is not available for ${p.brand} names.`;
+        }
+        return jsonResult(payload);
       } catch (err) {
         return toErrorResult(err);
       }

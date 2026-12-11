@@ -39,7 +39,7 @@ export interface EndpointSet {
   getOrderByDomain(domain: string): string;
   /** AI name recommendations (POST). Path only — body carries query/limit/tlds. */
   aiRecommend(): string;
-  /** Canonical pricing table (per-TLD tier prices + discounts). Source of truth. */
+  /** Site config whose `pricing` block is the canonical price table (per-TLD tiers + discounts). */
   pricingJson(): string;
   /** Register a domain after an on-chain Payment (x402 flow). POST — body in create-order.ts. */
   createOrder(): string;
@@ -65,7 +65,7 @@ const v1: EndpointSet = {
   getPendingDomains: (owner) => `${v1Prefix}/getPendingDomains?owner=${enc(owner)}`,
   getOrderByDomain: (domain) => `${v1Prefix}/getOrderbyDomain?domain=${enc(domain)}`,
   aiRecommend: () => `/api/domains/AIRecommend`,
-  pricingJson: () => `/v3/data/pricing.json`,
+  pricingJson: () => `/config/app.config.json`,
   createOrder: () => `${v1Prefix}/createOrder`,
   add2Queue: (domain, priceLabel, adapter) =>
     `/api/domains/add2Queue?domain=${enc(domain)}&price=${enc(priceLabel)}&chain=XRPL&adapter=${enc(adapter)}`,

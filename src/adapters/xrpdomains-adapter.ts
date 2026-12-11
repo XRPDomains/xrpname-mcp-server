@@ -8,14 +8,13 @@
  */
 import { randomUUID } from 'node:crypto';
 import { parseDomain } from '../lib/domain-validator.js';
-import { priceXrp } from '../lib/pricing.js';
 import { priceBreakdownXrp } from '../lib/pricing-source.js';
 import { buildCreateOrderPayload, buildAcceptOfferTemplate } from '../lib/create-order.js';
 import type { MintAdapter, MintQuote, MintResult, FulfilInput, NormalizeResult } from '../lib/mint-adapter.js';
 import type { Deps } from '../types/deps.js';
 
 export function createXrpDomainsAdapter(deps: Deps): MintAdapter {
-  const { registration, basePriceXrp, discountPercent } = deps.config;
+  const { registration } = deps.config;
 
   return {
     id: 'xrpdomains',
@@ -38,11 +37,11 @@ export function createXrpDomainsAdapter(deps: Deps): MintAdapter {
       let gross = 0;
       let net = 0;
       if (parsed.ok) {
-        const table = await deps.api.getPricing().catch(() => null);
-        const bd = table
-          ? priceBreakdownXrp(table, parsed.tld, parsed.length, parsed.isSubname)
-          : { gross: null, net: null };
-        net = bd.net ?? priceXrp(parsed.length, parsed.isSubname, { basePriceXrp, discountPercent });
+        // Live app.config.json pricing, or the bundled snapshot when the site is unreachable.
+        const table = await deps.api.getPricing();
+        const bd = priceBreakdownXrp(table, parsed.tld, parsed.length, parsed.isSubname);
+        if (bd.net == null) return { available: false, priceXrp: 0, grossXrp: 0 };
+        net = bd.net;
         gross = bd.gross ?? net;
       }
       return { available, priceXrp: net, grossXrp: gross };

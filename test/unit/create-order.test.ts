@@ -54,13 +54,13 @@ describe('buildCreateOrderPayload', () => {
       ...base,
       currency: 'RLUSD',
       amount: 12.6,
-      rlusd: {
+      stable: {
         lockedRate: 2.1,
         lockedAt: 1785745200,
         lockedSource: 'coingecko',
-        rlusdAmount: '12.60',
-        rlusdIssuer: 'rMxCK',
-        rlusdCurrencyCode: '524C555344000000000000000000000000000000',
+        amount: '12.60',
+        issuer: 'rMxCK',
+        currencyCode: '524C555344000000000000000000000000000000',
       },
     });
     expect(b).toMatchObject({

@@ -1,7 +1,7 @@
 {
   "name": "@xrpname/xrpname-mcp",
-  "version": "0.3.3",
-  "description": "XRPName MCP Server — XRPL domain operations (.xrp / .xrpl / .xrpfi / .rlusd) for AI agents via Model Context Protocol",
+  "version": "0.4.0",
+  "description": "XRPName MCP Server — XRPL (.xrp / .xrpl / .xrpfi / .rlusd) and Xahau (.xah) domain operations for AI agents via Model Context Protocol",
   "mcpName": "io.github.XRPDomains/xrpname-mcp-server",
   "repository": {
     "type": "git",
@@ -50,12 +50,15 @@
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "smoke": "node scripts/smoke-test.mjs",
     "pack": "node scripts/pack.mjs",
+    "bundle:http": "node scripts/bundle-http.mjs",
+    "sync:pricing": "node scripts/sync-pricing-snapshot.mjs",
     "backfill": "node scripts/backfill-x402.mjs",
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
     "@fastify/cors": "^9.0.1",
     "@modelcontextprotocol/sdk": "^1.30.0",
+    "@xahauname/sdk": "^0.4.1",
     "dotenv": "^16.4.5",
     "fastify": "^4.28.1",
     "ioredis": "^5.4.1",

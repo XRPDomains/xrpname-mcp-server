@@ -6,7 +6,7 @@
 import { McpToolError } from '../lib/errors.js';
 import { ApiEndpoints, type EndpointSet } from '../lib/api-endpoints.js';
 import { normalizePortfolioPage, type PortfolioEntry } from '../lib/portfolio.js';
-import { parsePricing, readByPath, type PricingTable } from '../lib/pricing-source.js';
+import { parsePricing, readByPath, snapshotPricing, type PricingTable } from '../lib/pricing-source.js';
 import { parseCreateOrderResponse, type CreateOrderResult } from '../lib/create-order.js';
 import { fetchWithTimeout } from '../lib/http.js';
 import type { Cache } from './cache.js';
@@ -258,21 +258,28 @@ export class XrpDomainsApi {
   }
 
   /**
-   * Canonical pricing table from `/v3/data/pricing.json`. Cached 10 min.
-   * Best-effort: returns null on any failure so callers fall back to the
-   * hardcoded mirror in `src/lib/pricing.ts`.
+   * Canonical pricing from the site config (`/config/app.config.json`, `pricing`
+   * block). Cached 10 min. Never fails: on any fetch/parse error it returns the
+   * bundled snapshot (`source: 'snapshot'`, cached 60s so the live table is
+   * retried soon).
    */
-  async getPricing(): Promise<PricingTable | null> {
+  async getPricing(): Promise<PricingTable> {
     const key = 'mcp:pricing';
     const cached = await this.cache.get<PricingTable>(key);
     if (cached) return cached;
+    let table: PricingTable | null = null;
     try {
-      const table = parsePricing(await this.fetchJson(this.endpoints.pricingJson()));
-      if (table) await this.cache.set(key, table, 600);
-      return table;
+      table = parsePricing(await this.fetchJson(this.endpoints.pricingJson()), 'live');
     } catch {
-      return null;
+      table = null;
     }
+    if (table) {
+      await this.cache.set(key, table, 600);
+      return table;
+    }
+    const snap = snapshotPricing();
+    await this.cache.set(key, snap, 60);
+    return snap;
   }
 
   /**

@@ -1,7 +1,18 @@
 import { describe, it, expect } from 'vitest';
 import { buildRecommendations } from '../../src/tools/recommend-domain.js';
 
-const OPTS = { basePriceXrp: 10, discountPercent: 50, webBase: 'https://xrpdomains.xyz' };
+import { quotePrice, snapshotPricing } from '../../src/lib/pricing-source.js';
+
+// Snapshot pricing during the RELAUNCH promotion (70% off).
+const TABLE = snapshotPricing();
+const NOW = new Date('2026-12-15T00:00:00Z');
+const OPTS = {
+  price: (tld: string, length: number, isSubname: boolean) => {
+    const q = quotePrice(TABLE, tld, length, isSubname, NOW);
+    return q ? { ...q, rlusd: null } : null;
+  },
+  webBase: 'https://xrpdomains.xyz',
+};
 
 describe('buildRecommendations', () => {
   it('merges availability + price + register link', () => {
@@ -22,7 +33,7 @@ describe('buildRecommendations', () => {
       tld: '.xrp',
       category: 'prefix',
       available: true,
-      price_xrp: 10, // 6 chars → ×2 − 50% = 10
+      price_xrp: 6, // 6 chars: tier 5-6 = 20 XRP, -70% = 6
     });
     expect(out[0]?.register_url).toContain('/search?q=tomxrp.xrp');
     expect(out[1]).toMatchObject({ domain: 'tomfi.xrpfi', available: false, price_xrp: null });

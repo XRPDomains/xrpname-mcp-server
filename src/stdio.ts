@@ -12,6 +12,7 @@ async function main(): Promise<void> {
   const deps = buildDeps();
   const server = createMcpServer(deps);
   const transport = new StdioServerTransport();
+  void deps.providers.refresh(); // warm providers (XahauName deployment) in the background
   await server.connect(transport);
   console.error('[xrpname-mcp] stdio server running');
 

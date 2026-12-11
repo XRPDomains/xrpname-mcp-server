@@ -1,5 +1,7 @@
 /**
- * get_portfolio — READ. §8.2. List all XRPL domains owned by a wallet.
+ * get_portfolio — READ. §8.2. List all domains owned by a wallet, across every
+ * configured chain (XRPName on XRPL, XahauName on Xahau). Xahau uses the same
+ * r... address format as XRPL, so one address is queried on all chains.
  *
  * Identity (Phase 1): `address` is REQUIRED, same as get_pending_offers. OAuth
  * (Phase 3) will let it default to the authenticated address.
@@ -18,6 +20,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { profileUrl, myDomainsUrl } from '../lib/web-fallback-url.js';
 import { McpToolError, toErrorResult } from '../lib/errors.js';
 import type { PortfolioEntry } from '../lib/portfolio.js';
+import type { ChainId } from '../providers/types.js';
+import { chainFilterSchema, chainReport, jsonResult } from './_shared.js';
 import type { Deps } from '../types/deps.js';
 import { readOnly } from '../lib/tool-meta.js';
 
@@ -25,6 +29,8 @@ export type PortfolioSort = 'recent' | 'length-asc' | 'length-desc' | 'name-asc'
 
 export interface PortfolioDomain {
   domain: string;
+  /** Chain the name lives on ('xrpl' | 'xahau'). */
+  chain: string;
   nftoken_id: string | null;
   is_primary: boolean;
   length: number;
@@ -32,9 +38,12 @@ export interface PortfolioDomain {
   is_subname: boolean;
   image_url: string | null;
   minted_at: number | null;
-  profile_url: string;
-  manage_url: string;
+  profile_url: string | null;
+  manage_url: string | null;
 }
+
+/** A portfolio entry tagged with its chain (absent = XRPL, for legacy callers). */
+export type ChainEntry = PortfolioEntry & { chain?: string };
 
 export interface ParsedName {
   domain: string;
@@ -88,8 +97,8 @@ const SORTERS: Record<PortfolioSort, (a: PortfolioDomain, b: PortfolioDomain) =>
 /** Build the full portfolio payload from normalised entries. Exported for unit testing. */
 export function buildPortfolio(
   address: string,
-  entries: PortfolioEntry[],
-  primary: string | null,
+  entries: ChainEntry[],
+  primary: string | null | readonly (string | null)[],
   opts: {
     sort: PortfolioSort;
     filterTld: string;
@@ -97,6 +106,8 @@ export function buildPortfolio(
     webBase: string;
     reportedTotal?: number | null;
     truncated?: boolean;
+    /** Per-chain links; defaults to the XRPName web app. */
+    linksFor?: (domain: string, chain: string) => { profile_url: string | null; manage_url: string | null };
   },
 ): {
   address: string;
@@ -111,10 +122,13 @@ export function buildPortfolio(
   returned: number;
   domains: PortfolioDomain[];
 } {
-  const primaryLc = primary ? primary.trim().toLowerCase() : null;
+  const primaries = (Array.isArray(primary) ? primary : [primary])
+    .filter((p): p is string => typeof p === 'string' && p.length > 0)
+    .map((p) => p.trim().toLowerCase());
+  const primarySet = new Set(primaries);
   const wantTld = opts.filterTld.toLowerCase();
 
-  const parsed: Array<{ p: ParsedName; e: PortfolioEntry }> = [];
+  const parsed: Array<{ p: ParsedName; e: ChainEntry }> = [];
   let skipped = 0;
   for (const e of entries) {
     const p = parsePortfolioName(e.domain);
@@ -131,18 +145,27 @@ export function buildPortfolio(
     kept = kept.filter(({ p }) => p.tld === tldNorm);
   }
 
-  const domains: PortfolioDomain[] = kept.map(({ p, e }) => ({
-    domain: p.domain,
-    nftoken_id: e.nftokenId,
-    is_primary: e.isPrimary || p.domain === primaryLc,
-    length: p.length,
-    tld: p.tld,
-    is_subname: p.isSubname,
-    image_url: e.imageUrl,
-    minted_at: e.mintedAt,
-    profile_url: profileUrl(p.domain, { webBase: opts.webBase }),
+  const defaultLinks = (domain: string) => ({
+    profile_url: profileUrl(domain, { webBase: opts.webBase }),
     manage_url: myDomainsUrl({ webBase: opts.webBase }),
-  }));
+  });
+  const domains: PortfolioDomain[] = kept.map(({ p, e }) => {
+    const chain = e.chain ?? 'xrpl';
+    const links = opts.linksFor ? opts.linksFor(p.domain, chain) : defaultLinks(p.domain);
+    return {
+      domain: p.domain,
+      chain,
+      nftoken_id: e.nftokenId,
+      is_primary: e.isPrimary || primarySet.has(p.domain),
+      length: p.length,
+      tld: p.tld,
+      is_subname: p.isSubname,
+      image_url: e.imageUrl,
+      minted_at: e.mintedAt,
+      profile_url: links.profile_url,
+      manage_url: links.manage_url,
+    };
+  });
 
   if (opts.sort !== 'recent') domains.sort(SORTERS[opts.sort]);
 
@@ -153,7 +176,7 @@ export function buildPortfolio(
     owner_total: opts.reportedTotal ?? null,
     truncated: opts.truncated ?? false,
     skipped,
-    primary_domain: primary ?? null,
+    primary_domain: primaries[0] ?? null,
     returned: limited.length,
     domains: limited,
   };
@@ -164,50 +187,70 @@ export function registerGetPortfolio(server: McpServer, deps: Deps): void {
     'get_portfolio',
     {
       description:
-        'List all XRPL domains owned by a wallet address. ' +
+        'List all domains owned by a wallet address, across every supported chain ' +
+        `(${deps.providers.describeTlds()}). ` +
         'Use when the user asks "what domains do I own?", "show me my domains", ' +
         "or wants to see another wallet's holdings. " +
-        'Returns each domain with its TLD, length, primary flag, subname flag, and quick-action URLs. ' +
-        '(nftoken_id, image, and mint time are not included here — use get_domain_profile for one domain.) ' +
-        'Requires an XRPL r... address.',
+        'Returns each domain with its chain, TLD, length, primary flag, subname flag, and quick-action URLs, ' +
+        'plus a per-chain status block. Requires an r... address (same format on XRPL and Xahau).',
       inputSchema: {
-        address: z
-          .string()
-          .describe('XRPL r... address whose domains to list.'),
+        address: z.string().describe('r... address whose domains to list.'),
         sort: z
           .enum(['recent', 'length-asc', 'length-desc', 'name-asc'])
           .default('recent')
-          .describe('Sort order. "recent" keeps the backend order.'),
+          .describe('Sort order. "recent" keeps the source order.'),
         filter_tld: z
           .string()
           .default('all')
-          .describe('Filter by TLD, e.g. ".xrp", ".xrpfi", ".rlusd", or "all".'),
+          .describe('Filter by TLD, e.g. ".xrp", ".xrpfi", ".xah", or "all".'),
         limit: z.number().int().min(1).max(200).default(50).describe('Max domains to return.'),
+        chain: chainFilterSchema(deps),
       },
       annotations: readOnly('Get portfolio'),
     },
-    async ({ address, sort, filter_tld, limit }) => {
+    async ({ address, sort, filter_tld, limit, chain }) => {
       try {
         if (!isValidClassicAddress(address)) {
           throw new McpToolError(
             'INVALID_INPUT',
-            `"${address}" is not a valid XRPL classic address. Expected an r... address.`,
+            `"${address}" is not a valid classic address. Expected an r... address.`,
           );
         }
 
-        // v2: getAllNames returns `primary_domain` at the root, so no separate
-        // getName call is needed.
-        const pf = await deps.api.getPortfolioEntries(address);
+        const fan = await deps.providers.fanOut(chain as ChainId | 'all', (p) => p.getOwnedNames(address));
+        if (fan.results.length === 0 && fan.errors.length > 0) {
+          throw new McpToolError('BACKEND_UNAVAILABLE', fan.errors.map((e) => `${e.brand}: ${e.error}`).join(' | '));
+        }
 
-        const payload = buildPortfolio(address, pf.entries, pf.primaryDomain, {
+        const entries: ChainEntry[] = [];
+        const primaries: Record<string, string | null> = {};
+        let reported: number | null = null;
+        let truncated = false;
+        for (const { provider, value } of fan.results) {
+          for (const e of value.entries) entries.push({ ...e, chain: provider.chain });
+          primaries[provider.chain] = value.primaryDomain;
+          if (value.reportedTotal != null) reported = (reported ?? 0) + value.reportedTotal;
+          truncated ||= value.truncated;
+        }
+        const byChain = new Map(fan.results.map((r) => [r.provider.chain as string, r.provider]));
+
+        const payload = buildPortfolio(address, entries, Object.values(primaries), {
           sort,
           filterTld: filter_tld,
           limit,
           webBase: deps.config.webBase,
-          reportedTotal: pf.reportedTotal,
-          truncated: pf.truncated,
+          reportedTotal: reported,
+          truncated,
+          linksFor: (domain, ch) => {
+            const p = byChain.get(ch);
+            return { profile_url: p?.links.profile(domain) ?? null, manage_url: p?.links.manage() ?? null };
+          },
         });
-        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], structuredContent: payload };
+        return jsonResult({
+          ...payload,
+          primary_domains: primaries,
+          chains: chainReport(fan, (v) => v.entries.length),
+        });
       } catch (err) {
         return toErrorResult(err);
       }

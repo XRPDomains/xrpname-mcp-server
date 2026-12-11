@@ -5,15 +5,9 @@
 import { Client } from 'xrpl';
 import { McpToolError } from '../lib/errors.js';
 
-export type TxStatus = 'validated' | 'failed' | 'pending' | 'not_found';
+import { txStatusFromResult, txNotFound, isTxNotFoundError, type TxStatusResult } from '../lib/tx-status.js';
 
-export interface TxStatusResult {
-  tx_hash: string;
-  status: TxStatus;
-  engine_result: string | null;
-  validated: boolean;
-  ledger_index: number | null;
-}
+export type { TxStatus, TxStatusResult } from '../lib/tx-status.js';
 
 export class XrplClient {
   private client: Client;
@@ -37,38 +31,14 @@ export class XrplClient {
     const client = await this.ensureConnected();
     try {
       const r = await client.request({ command: 'tx', transaction: txHash });
-      const result = r.result as unknown as Record<string, unknown>;
-      const validated = result.validated === true;
-      const meta = result.meta as { TransactionResult?: string } | undefined;
-      const engine = meta?.TransactionResult ?? null;
-      const status: TxStatus = !validated
-        ? 'pending'
-        : engine === 'tesSUCCESS'
-          ? 'validated'
-          : 'failed';
-      return {
-        tx_hash: txHash,
-        status,
-        engine_result: engine,
-        validated,
-        ledger_index: typeof result.ledger_index === 'number' ? result.ledger_index : null,
-      };
+      return txStatusFromResult(txHash, r.result as unknown as Record<string, unknown>);
     } catch (err) {
-      const msg = String((err as Error)?.message ?? err);
-      if (msg.includes('txnNotFound')) {
-        return {
-          tx_hash: txHash,
-          status: 'not_found',
-          engine_result: null,
-          validated: false,
-          ledger_index: null,
-        };
-      }
+      if (isTxNotFoundError(err)) return txNotFound(txHash);
       if (err instanceof McpToolError) throw err;
+      const msg = String((err as Error)?.message ?? err);
       throw new McpToolError('XRPL_NETWORK_ERROR', `XRPL lookup failed: ${msg}`);
     }
   }
-
 
   async isReachable(): Promise<boolean> {
     try {

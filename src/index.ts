@@ -84,7 +84,9 @@ async function main(): Promise<void> {
     const parsed = parseReq(req.body);
     // Rate limit (§12.1) — keyed by DEV_ADDRESS when set, else by IP.
     if (config.rateLimit.enabled) {
-      const { key, limit } = resolveLimit(config.rateLimit, deps.authAddress, req.ip);
+      // Key by the real client IP: behind IIS/Cloudflare req.ip is always the
+      // proxy (127.0.0.1), which would make every caller share one bucket.
+      const { key, limit } = resolveLimit(config.rateLimit, deps.authAddress, clientIp(req));
       const rl = await checkRateLimit(deps.cache, key, limit, config.rateLimit.windowSec);
       reply.header('RateLimit-Limit', String(rl.limit));
       reply.header('RateLimit-Remaining', String(rl.remaining));
@@ -237,7 +239,13 @@ async function main(): Promise<void> {
       .code(200)
       .header('Cache-Control', 'no-store')
       .header('Access-Control-Allow-Origin', '*')
-      .send({ version: SERVER_VERSION, uptime_s: Math.round(process.uptime()), xrpl: xrplOk ? 'ok' : 'unreachable' });
+      .send({
+        version: SERVER_VERSION,
+        uptime_s: Math.round(process.uptime()),
+        xrpl: xrplOk ? 'ok' : 'unreachable',
+        // Which TLDs/chains this server serves (refresh retries a pending XahauName deployment).
+        providers: await deps.providers.refresh().then(() => deps.providers.summary()),
+      });
   });
 
   // Agentic registration via x402 (experimental, gated by config.x402.enabled).
@@ -256,8 +264,10 @@ async function main(): Promise<void> {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  await app.listen({ port: config.port, host: '0.0.0.0' });
-  logger.info({ port: config.port }, `${SERVER_NAME} v${SERVER_VERSION} listening`);
+  await app.listen({ port: config.port, host: config.host });
+  // Warm providers (e.g. fetch the XahauName mainnet deployment) and log their state.
+  void deps.providers.refresh().then(() => logger.info({ providers: deps.providers.summary() }, 'name providers'));
+  logger.info({ port: config.port, host: config.host }, `${SERVER_NAME} v${SERVER_VERSION} listening`);
 }
 
 main().catch((err) => {

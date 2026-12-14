@@ -1,6 +1,6 @@
 {
   "name": "@xrpname/xrpname-mcp",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "XRPName MCP Server — XRPL (.xrp / .xrpl / .xrpfi / .rlusd) and Xahau (.xah) domain operations for AI agents via Model Context Protocol",
   "mcpName": "io.github.XRPDomains/xrpname-mcp-server",
   "repository": {

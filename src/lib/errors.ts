@@ -32,6 +32,9 @@ export function toErrorResult(err: unknown): { isError: true; content: [{ type: 
   if (err instanceof McpToolError) {
     return { isError: true, content: [{ type: 'text', text: `[${err.code}] ${err.message}` }] };
   }
-  const msg = err instanceof Error ? err.message : String(err);
-  return { isError: true, content: [{ type: 'text', text: `[UNKNOWN] ${msg}` }] };
+  // Unexpected errors can carry internals (stack hints, hostnames, file paths):
+  // log them server-side (stderr - stdout is the stdio JSON-RPC channel) and
+  // return a generic message.
+  console.error('[xrpname-mcp] unexpected tool error:', err);
+  return { isError: true, content: [{ type: 'text', text: '[UNKNOWN] Unexpected server error. Please try again.' }] };
 }

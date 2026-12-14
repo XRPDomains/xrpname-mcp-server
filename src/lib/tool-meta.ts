@@ -6,5 +6,7 @@
  * these hints to decide safe auto-execution and display.
  */
 export function readOnly(title: string, idempotent = true) {
-  return { title, readOnlyHint: true, openWorldHint: true, idempotentHint: idempotent };
+  // All four hints set explicitly (directories such as OpenAI's reject tools
+  // with missing hints). destructiveHint is false: nothing is ever written.
+  return { title, readOnlyHint: true, destructiveHint: false, idempotentHint: idempotent, openWorldHint: true };
 }

@@ -21,6 +21,7 @@ import { metrics } from './lib/metrics.js';
 import { checkRateLimit, resolveLimit } from './lib/rate-limit.js';
 import { Analytics } from './lib/analytics.js';
 import { STATS_HTML } from './lib/stats-page.js';
+import { requestToken, secretEquals } from './lib/secret-compare.js';
 import { registerX402Route } from './routes/x402-register.js';
 import { registerGatewayRoutes } from './routes/x402-gateway.js';
 
@@ -199,10 +200,10 @@ async function main(): Promise<void> {
   );
 
   // --- Usage dashboard (reachable via the existing /mcp reverse-proxy rule) ---
-  // JSON feed: public summary, or detailed when ?token= matches MCP_STATS_TOKEN.
+  // JSON feed: public summary, or detailed when the request carries MCP_STATS_TOKEN
+  // (Authorization: Bearer <token>, or ?token= for the dashboard link). Constant-time compare.
   app.get('/mcp/stats.json', async (req, reply) => {
-    const token = (req.query as { token?: unknown } | undefined)?.token;
-    const detail = Boolean(config.analytics.token) && token === config.analytics.token;
+    const detail = secretEquals(requestToken(req.headers, req.query), config.analytics.token);
     return reply
       .code(200)
       .header('Cache-Control', 'no-store')

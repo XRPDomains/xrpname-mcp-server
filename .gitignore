@@ -47,5 +47,5 @@ mcp-publisher.exe
 mcp-publisher*.tar.gz
 
 # deploy bundles (npm run release)
-release/
-logs/
+/release/
+/logs/

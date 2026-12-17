@@ -149,9 +149,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       network: env.XRPDOMAINS_NETWORK === 'TESTNET' ? 'TESTNET' : 'MAINNET',
     },
     x402: {
-      // Gateway ON, REAL pricing (from pricing.json). testPriceXrp=0 means "use
-      // real price"; set X402_TEST_PRICE_XRP>0 only for a cheap throwaway test run.
-      enabled: bool(env.X402_ENABLED, true),
+      // REAL pricing (site config). testPriceXrp=0 means "use real price"; set
+      // X402_TEST_PRICE_XRP>0 only for a cheap throwaway test run.
+      // OFF by default (money path); enable explicitly after the review v0.4.1
+      // operator checks (docs/reviews/v0.4.1-fixes.md).
+      enabled: bool(env.X402_ENABLED, false),
       facilitatorUrl: env.X402_FACILITATOR_URL ?? 'https://xrpl-facilitator-mainnet.t54.ai',
       sourceTag: num(env.X402_SOURCE_TAG, 804681468),
       testPriceXrp: num(env.X402_TEST_PRICE_XRP, 0),
@@ -170,7 +172,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       currencyCode: env.USDC_CURRENCY_CODE ?? '5553444300000000000000000000000000000000',
     },
     gateway: {
-      enabled: bool(env.GATEWAY_ENABLED, true),
+      // OFF by default: still takes invoiceId from the client (see review hand-off).
+      enabled: bool(env.GATEWAY_ENABLED, false),
       projectsFile: env.GATEWAY_PROJECTS_FILE ?? './data/gateway-projects.json',
     },
     xahau: loadXahauSettings(env),

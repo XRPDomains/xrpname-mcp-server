@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { newWorld, makeApp, quote, pay } from '../helpers/x402-harness.js';
+import { loadConfig } from '../../src/config.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -64,5 +65,21 @@ describe('XRP-03 backend failure on the payment path', () => {
     const r = await pay(app, 'down.xrp', q.body.accepts[0]);
     expect(r.status).toBe(503);
     expect(w.settleCalls).toBe(0);
+  });
+});
+
+describe('x402 is off unless explicitly enabled', () => {
+  it('defaults to disabled for register and gateway', () => {
+    const c = loadConfig({});
+    expect(c.x402.enabled).toBe(false);
+    expect(c.gateway.enabled).toBe(false);
+  });
+
+  it('disabled register route answers 404 and quotes nothing', async () => {
+    const w = newWorld();
+    const { app } = await makeApp(w, { X402_ENABLED: 'false' });
+    expect((await app.inject({ method: 'GET', url: '/mcp/x402/register' })).statusCode).toBe(404);
+    expect((await quote(app, 'abcde.xrp')).status).toBe(404);
+    expect(w.checkCalls).toBe(0);
   });
 });

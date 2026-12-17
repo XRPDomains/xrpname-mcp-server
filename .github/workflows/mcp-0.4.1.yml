@@ -1,0 +1,34 @@
+name: Publish MCP Registry 0.4.1
+on:
+  push:
+    branches: ['publish/mcp-0.4.1']
+    paths: ['.github/workflows/mcp-0.4.1.yml']
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify release manifest and install MCP Publisher
+        run: |
+          set -eu
+          test "$(git hash-object server.json)" = 0a19072e7bd5b2b929edfb69ba6406200fbcb916
+          curl --fail --silent --show-error --location --retry 3 https://github.com/modelcontextprotocol/registry/releases/download/v1.8.34/mcp-publisher_linux_amd64.tar.gz -o publisher.tar.gz
+          echo '30151c42b54148b753b35822aad96b3c408455adbd253a88a41acf94b00a8692  publisher.tar.gz' | sha256sum -c -
+          tar -xzf publisher.tar.gz mcp-publisher
+      - name: Verify public npm release
+        run: |
+          set -eu
+          curl -fsSL --retry 30 --retry-delay 20 --retry-all-errors https://registry.npmjs.org/@xrpname/xrpname-mcp/-/xrpname-mcp-0.4.1.tgz -o release.tgz
+          echo '5dc2737cbffa77eb64b20438b7693b3620c4ccd7cf51da01b01f0a9d21e40fa6  release.tgz' | sha256sum -c -
+          ./mcp-publisher wait-for-npm --timeout 5m
+      - name: Publish organization server
+        run: |
+          set -eu
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing

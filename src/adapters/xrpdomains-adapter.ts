@@ -29,22 +29,21 @@ export function createXrpDomainsAdapter(deps: Deps): MintAdapter {
       return { ok: true, item: parsed.domain };
     },
 
-    async quote(item: string): Promise<MintQuote> {
+    async quote(item: string, opts: { fresh?: boolean } = {}): Promise<MintQuote> {
       const parsed = parseDomain(item);
-      const [chk] = await deps.api.checkDomains([item]);
-      const available = chk ? chk.status === 'available' : true;
+      if (!parsed.ok) return { available: false, state: 'not_for_sale', priceXrp: 0, grossXrp: 0 };
+      // Only a validated "available" row counts (XRP-03); `fresh` skips the cache (XRP-02).
+      const [chk] = await deps.api.checkDomains([parsed.domain], { fresh: opts.fresh });
+      const status = chk && chk.domain === parsed.domain ? chk.status : 'unknown';
+      if (status === 'unknown') return { available: false, state: 'unknown', priceXrp: 0, grossXrp: 0 };
+      if (status === 'registered') return { available: false, state: 'taken', priceXrp: 0, grossXrp: 0 };
 
-      let gross = 0;
-      let net = 0;
-      if (parsed.ok) {
-        // Live app.config.json pricing, or the bundled snapshot when the site is unreachable.
-        const table = await deps.api.getPricing();
-        const bd = priceBreakdownXrp(table, parsed.tld, parsed.length, parsed.isSubname);
-        if (bd.net == null) return { available: false, priceXrp: 0, grossXrp: 0 };
-        net = bd.net;
-        gross = bd.gross ?? net;
-      }
-      return { available, priceXrp: net, grossXrp: gross };
+      // Live app.config.json pricing, or the bundled snapshot when the site is unreachable.
+      const table = await deps.api.getPricing();
+      const bd = priceBreakdownXrp(table, parsed.tld, parsed.length, parsed.isSubname);
+      if (bd.net == null) return { available: false, state: 'not_for_sale', priceXrp: 0, grossXrp: 0 };
+      const net = bd.net;
+      return { available: true, state: 'available', priceXrp: net, grossXrp: bd.gross ?? net };
     },
 
     async fulfil({ item, payer, paymentTx, priceXrp: net, grossXrp, currency = 'XRP', stable }: FulfilInput): Promise<MintResult> {

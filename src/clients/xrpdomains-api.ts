@@ -28,11 +28,57 @@ export interface DomainRecord {
   raw: Record<string, unknown>;
 }
 
+/** Availability of one name. `unknown` = the backend gave no valid answer for it. */
+export type Availability = 'registered' | 'available' | 'unknown';
+
 export interface DomainCheck {
   domain: string;
-  status: 'registered' | 'available';
+  status: Availability;
   owner: string | null;
   nftokenId: string | null;
+}
+
+/**
+ * Validate a checkDomains response against the names that were asked for
+ * (XRP-03). Only a well-formed row for the exact requested (normalised) domain
+ * with status "registered" or "available" counts. Rows for other domains are
+ * ignored; missing names, malformed rows, unrecognised statuses and duplicate
+ * rows that disagree all yield `unknown`. Order follows `requested` (deduped).
+ */
+export function parseCheckDomains(
+  json: unknown,
+  requested: string[],
+): { checks: DomainCheck[]; complete: boolean } {
+  const want = [...new Set(requested.map((d) => d.trim().toLowerCase()))];
+  const wanted = new Set(want);
+  const data = json && typeof json === 'object' ? (json as { data?: unknown }).data : undefined;
+  const rows = Array.isArray(data) ? data : [];
+  const seen = new Map<string, DomainCheck | 'conflict'>();
+  for (const r of rows) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    const o = r as Record<string, unknown>;
+    const domain = typeof o.domain === 'string' ? o.domain.trim().toLowerCase() : '';
+    if (!wanted.has(domain)) continue;
+    const status = o.status === 'registered' || o.status === 'available' ? o.status : null;
+    if (!status) {
+      seen.set(domain, 'conflict');
+      continue;
+    }
+    const row: DomainCheck = {
+      domain,
+      status,
+      owner: typeof o.owner === 'string' && o.owner ? o.owner : null,
+      nftokenId: typeof o.nftoken_id === 'string' && o.nftoken_id ? o.nftoken_id : null,
+    };
+    const prev = seen.get(domain);
+    if (prev === undefined) seen.set(domain, row);
+    else if (prev === 'conflict' || prev.status !== row.status) seen.set(domain, 'conflict');
+  }
+  const checks = want.map((domain): DomainCheck => {
+    const v = seen.get(domain);
+    return v && v !== 'conflict' ? v : { domain, status: 'unknown', owner: null, nftokenId: null };
+  });
+  return { checks, complete: checks.every((c) => c.status !== 'unknown') };
 }
 
 export class XrpDomainsApi {
@@ -154,28 +200,31 @@ export class XrpDomainsApi {
 
   /**
    * v2 (E26): batch availability check. One call returns status per domain.
-   * Cached 60s keyed by the sorted domain set.
+   * Validated by parseCheckDomains (XRP-03): one row per requested name, in
+   * request order, `unknown` when the backend gave no valid answer. Complete
+   * answers are cached 60s keyed by the sorted domain set; incomplete ones never.
+   * `fresh: true` skips the cache read (XRP-02: payment-path re-checks).
    */
-  async checkDomains(domains: string[]): Promise<DomainCheck[]> {
-    if (domains.length === 0) return [];
-    const key = `mcp:checkDomains:${[...domains].sort().join(',')}`;
-    const cached = await this.cache.get<DomainCheck[]>(key);
-    if (cached) return cached;
+  async checkDomains(domains: string[], opts: { fresh?: boolean } = {}): Promise<DomainCheck[]> {
+    const want = [...new Set(domains.map((d) => d.trim().toLowerCase()))];
+    if (want.length === 0) return [];
+    const key = checkDomainsKey(want);
+    if (!opts.fresh) {
+      const cached = await this.cache.get<DomainCheck[]>(key);
+      if (cached) return cached;
+    }
 
-    const json = (await this.fetchJson(this.endpoints.checkDomains(domains))) as { data?: unknown };
-    const rows = Array.isArray(json?.data) ? json.data : [];
-    const result: DomainCheck[] = rows.map((r) => {
-      const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
-      const status = o.status === 'registered' ? 'registered' : 'available';
-      return {
-        domain: typeof o.domain === 'string' ? o.domain : '',
-        status,
-        owner: typeof o.owner === 'string' && o.owner ? o.owner : null,
-        nftokenId: typeof o.nftoken_id === 'string' && o.nftoken_id ? o.nftoken_id : null,
-      };
-    });
-    await this.cache.set(key, result, 60);
-    return result;
+    const json = await this.fetchJson(this.endpoints.checkDomains(want));
+    const { checks, complete } = parseCheckDomains(json, want);
+    if (complete) await this.cache.set(key, checks, 60);
+    else await this.cache.del(key);
+    return checks;
+  }
+
+  /** Drop cached availability/profile data for a name (e.g. after a mint). */
+  async invalidateDomain(domain: string): Promise<void> {
+    const d = domain.trim().toLowerCase();
+    await this.cache.del(checkDomainsKey([d]), `mcp:getAddress:${d}`, `mcp:getAddress:${d}:history`);
   }
 
   /**
@@ -361,4 +410,9 @@ function extractProfile(d: Record<string, unknown>): Record<string, unknown> | n
     if (typeof d[k] === 'string' && d[k]) out[k] = d[k];
   }
   return Object.keys(out).length ? out : null;
+}
+
+/** Cache key for a batch availability check (sorted, so order does not matter). */
+function checkDomainsKey(domains: string[]): string {
+  return `mcp:checkDomains:${[...domains].sort().join(',')}`;
 }

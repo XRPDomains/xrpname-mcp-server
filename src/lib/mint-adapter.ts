@@ -10,10 +10,16 @@
 import type { StablePaymentInfo } from './create-order.js';
 
 export interface MintQuote {
+  /** True only when the backend positively confirmed the item is free AND priced. */
   available: boolean;
-  /** Final amount to pay (post-discount), XRP. */
+  /**
+   * available    - free and for sale at `priceXrp`
+   * taken        - already registered
+   * not_for_sale - unknown/inactive TLD or tier (no price)
+   * unknown      - availability could not be verified (XRP-03): never quote or mint
+   */
+  state: 'available' | 'taken' | 'not_for_sale' | 'unknown';
   priceXrp: number;
-  /** Pre-discount base price, XRP (for backends that sanity-check the tier). */
   grossXrp: number;
 }
 
@@ -47,7 +53,8 @@ export interface MintAdapter {
   /** Validate + canonicalise the requested item (e.g. a domain). */
   normalizeItem(input: string): NormalizeResult;
   /** Availability + price for the item. */
-  quote(item: string): Promise<MintQuote>;
+  /** `fresh` bypasses availability caches (payment-path checks, XRP-02). */
+  quote(item: string, opts?: { fresh?: boolean }): Promise<MintQuote>;
   /** After payment settled on XRPL: mint + create the sell offer. */
   fulfil(input: FulfilInput): Promise<MintResult>;
   /**

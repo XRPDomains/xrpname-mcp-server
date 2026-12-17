@@ -39,13 +39,15 @@ describe('buildRecommendations', () => {
     expect(out[1]).toMatchObject({ domain: 'tomfi.xrpfi', available: false, price_xrp: null });
   });
 
-  it('defaults to available when not in the checks map', () => {
+  it('does not treat a name missing from the checks as available (XRP-03)', () => {
     const out = buildRecommendations(
       [{ name: 'brandnew', tld: '.xrp', category: 'brand' }],
       [],
       OPTS,
     );
-    expect(out[0]?.available).toBe(true);
-    expect(out[0]?.price_xrp).toBeGreaterThan(0);
+    expect(out[0]?.available).toBe(false);
+    expect(out[0]?.price_xrp).toBeNull();
+    const unknown = buildRecommendations([{ name: 'x1', tld: '.xrp', category: null }], [{ domain: 'x1.xrp', status: 'unknown' }], OPTS);
+    expect(unknown[0]?.available).toBe(false);
   });
 });

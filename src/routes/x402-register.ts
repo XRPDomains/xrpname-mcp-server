@@ -146,6 +146,10 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
 
     // Availability + price (fresh)
     const q = await adapter.quote(item);
+    if (q.state === 'unknown') {
+      return reply.code(503).send({ error: 'AVAILABILITY_UNKNOWN', domain: item, detail: 'Availability could not be verified; nothing was quoted or charged. Retry shortly.' });
+    }
+    if (q.state === 'not_for_sale') return reply.code(400).send({ error: 'NOT_FOR_SALE', domain: item });
     if (!q.available) return reply.code(409).send({ error: 'DOMAIN_TAKEN', domain: item });
 
     // TEST override: X402_TEST_PRICE_XRP forces a fixed low price for a cheap live

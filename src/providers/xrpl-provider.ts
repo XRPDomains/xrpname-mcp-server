@@ -82,13 +82,15 @@ export class XrplNameProvider implements NameProvider {
     const { price } = await loadPricer(this.api, { withRlusd: true });
 
     return names.map((d) => {
+      // Only a validated "available" row counts (XRP-03); missing/invalid = unknown.
       const check = byDomain.get(d.domain);
-      const available = check ? check.status === 'available' : true;
+      const status = check?.status ?? 'unknown';
+      const available = status === 'available';
       const q = available ? price(d.tld, d.length, d.isSubname) : null;
       return {
         domain: d.domain,
         available,
-        stage: available ? 'available' : 'registered',
+        stage: status,
         price: q?.net ?? null,
         list_price: q?.gross ?? null,
         discount:
@@ -98,8 +100,9 @@ export class XrplNameProvider implements NameProvider {
         owner: check?.owner ?? null,
         token_id: check?.nftokenId ?? null,
         profile: available ? null : (profiles.get(d.domain) ?? null),
-        web_url: available ? this.links.register(d.domain) : this.links.profile(d.domain),
+        web_url: status === 'registered' ? this.links.profile(d.domain) : this.links.register(d.domain),
         extra: {
+          ...(status === 'unknown' ? { note: 'Availability could not be verified right now - try again shortly.' } : {}),
           // Legacy field names kept for existing clients.
           price_xrp: q?.net ?? null,
           price_rlusd: q?.rlusd ?? null,

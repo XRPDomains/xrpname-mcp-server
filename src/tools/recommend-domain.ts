@@ -37,13 +37,14 @@ export interface Suggestion {
 /** Merge XRPName AI suggestions with availability checks + pricing. Exported for tests. */
 export function buildRecommendations(
   raws: RecommendationRaw[],
-  checks: Array<{ domain: string; status: 'registered' | 'available' }>,
+  checks: Array<{ domain: string; status: 'registered' | 'available' | 'unknown' }>,
   opts: { price: Pricer; webBase: string },
 ): Suggestion[] {
   const status = new Map(checks.map((c) => [c.domain, c.status]));
   return raws.map((r) => {
     const domain = `${r.name}${r.tld}`.toLowerCase();
-    const available = status.has(domain) ? status.get(domain) === 'available' : true;
+    // Only a confirmed "available" counts (XRP-03): missing or unknown is not available.
+    const available = status.get(domain) === 'available';
     const parsed = parseDomain(domain);
     const price = available && parsed.ok ? (opts.price(parsed.tld, parsed.length, parsed.isSubname)?.net ?? null) : null;
     return {

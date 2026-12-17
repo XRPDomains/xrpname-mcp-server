@@ -49,7 +49,9 @@ export function registerRegisterDomain(server: McpServer, deps: Deps): void {
             message:
               check?.stage === 'registered' || check?.owner
                 ? `"${name.domain}" is already registered - it can't be registered again.`
-                : `"${name.domain}" can't be registered right now (stage: ${check?.stage ?? 'unknown'}).`,
+                : !check || check.stage === 'unknown'
+                  ? `Availability of "${name.domain}" could not be verified right now - please try again shortly.`
+                  : `"${name.domain}" can't be registered right now (stage: ${check.stage}).`,
             ...(check?.extra?.note ? { note: check.extra.note } : {}),
             profile_url: p.links.profile(name.domain),
           });

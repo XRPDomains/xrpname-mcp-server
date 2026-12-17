@@ -130,6 +130,14 @@ export interface PaymentSignature {
 }
 
 export interface SettlementResult {
+  /**
+   * settled  - payment on ledger (transaction + payer known)
+   * declined - nothing was charged (verify refused, facilitator unreachable before
+   *            settle, or settle explicitly refused): safe to retry
+   * unknown  - settle was attempted but its result is unknown (timeout, 5xx,
+   *            malformed reply): funds may have moved - never auto-retry
+   */
+  outcome: 'settled' | 'declined' | 'unknown';
   success: boolean;
   transaction: string | null; // settled tx hash
   payer: string | null;
@@ -170,10 +178,17 @@ export async function settleWithFacilitator(
     return { ok: res.ok, status: res.status, json };
   };
 
+  let verify: Awaited<ReturnType<typeof post>>;
   try {
-    const verify = await post('/verify');
+    verify = await post('/verify');
+  } catch (err) {
+    // Nothing was submitted yet: a failed verify call cannot have moved funds.
+    return { outcome: 'declined', success: false, transaction: null, payer: null, network: null, error: `verify_unreachable: ${String((err as Error).message)}`, raw: null };
+  }
+  {
     if (!verify.ok || verify.json.isValid !== true) {
       return {
+        outcome: 'declined',
         success: false,
         transaction: null,
         payer: null,
@@ -184,18 +199,30 @@ export async function settleWithFacilitator(
     }
     const verifiedPayer = (verify.json.payer as string) ?? null;
 
-    const settle = await post('/settle');
+    let settle: Awaited<ReturnType<typeof post>>;
+    try {
+      settle = await post('/settle');
+    } catch (err) {
+      // Submitted (or maybe submitted) with no answer: the payment may be on ledger.
+      return { outcome: 'unknown', success: false, transaction: null, payer: verifiedPayer, network: null, error: `settle_no_response: ${String((err as Error).message)}`, raw: null };
+    }
     const j = settle.json;
     const txHash = (j.transaction ?? j.txHash ?? j.tx_hash) as string | undefined;
+    const payer = (j.payer as string) ?? verifiedPayer;
+    if (j.success === true && txHash && payer) {
+      return { outcome: 'settled', success: true, transaction: txHash, payer, network: (j.network as string) ?? null, raw: j };
+    }
+    // An explicit refusal (success:false with a reason, 4xx) means nothing settled;
+    // anything else (5xx, success without tx/payer, unparsable) is unknown.
+    const explicitRefusal = j.success === false && settle.status < 500 && (j.errorReason != null || j.error != null);
     return {
-      success: j.success === true && Boolean(txHash),
+      outcome: explicitRefusal ? 'declined' : 'unknown',
+      success: false,
       transaction: txHash ?? null,
-      payer: (j.payer as string) ?? verifiedPayer,
+      payer,
       network: (j.network as string) ?? null,
-      error: j.success === true ? undefined : String(j.errorReason ?? j.error ?? `settle_failed_${settle.status}`),
+      error: String(j.errorReason ?? j.error ?? `settle_failed_${settle.status}`),
       raw: j,
     };
-  } catch (err) {
-    return { success: false, transaction: null, payer: null, network: null, error: String((err as Error).message), raw: null };
   }
 }

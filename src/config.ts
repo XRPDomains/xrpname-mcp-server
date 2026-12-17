@@ -39,6 +39,8 @@ export interface X402Config {
    *  0/unset = use real pricing. NOTE: backend re-verifies the paid amount
    *  against pricing.json, so this only works if the backend agrees too. */
   testPriceXrp: number;
+  /** JSON-lines journal of payment intents from settlement on (XRP-07). */
+  intentsFile: string;
 }
 
 /** A USD-pegged IOU offered as an x402 payment asset alongside XRP (RLUSD, USDC…).
@@ -149,6 +151,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       facilitatorUrl: env.X402_FACILITATOR_URL ?? 'https://xrpl-facilitator-mainnet.t54.ai',
       sourceTag: num(env.X402_SOURCE_TAG, 804681468),
       testPriceXrp: num(env.X402_TEST_PRICE_XRP, 0),
+      intentsFile: env.X402_INTENTS_FILE ?? './data/x402-intents.jsonl',
     },
     rlusd: {
       enabled: bool(env.X402_RLUSD_ENABLED, true),

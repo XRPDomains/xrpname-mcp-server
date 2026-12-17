@@ -1,28 +1,40 @@
 /**
- * POST /mcp/x402/register — x402 mint gateway (XRP, mainnet).
+ * POST /mcp/x402/register — x402 mint gateway (XRP + USD stables, mainnet).
  *
- * Issuer-agnostic core: 402 challenge → facilitator verify+settle → mint →
- * AcceptOffer template → response. All item-specific logic (validation, pricing,
- * the mint call, admin ping, accept template) lives behind a MintAdapter.
- * XRPDomains is the first adapter (see src/adapters/xrpdomains-adapter.ts);
- * adding an issuer = another adapter, no edits here.
+ * Issuer-agnostic core: 402 quote → facilitator verify+settle → mint →
+ * AcceptOffer template. Item-specific logic (validation, pricing, mint call,
+ * admin ping, accept template) lives behind a MintAdapter
+ * (src/adapters/xrpdomains-adapter.ts).
  *
- * EXPERIMENTAL / money path. Gated behind config.x402.enabled. No private keys
- * are ever held here: the agent signs the Payment; the agent signs the
- * AcceptOffer. The gateway only orchestrates + delegates to the adapter.
+ * MONEY PATH, gated by config.x402.enabled. No keys are held here: the agent
+ * signs the Payment and the AcceptOffer.
  *
- * Flow:
- *   1. no PAYMENT-SIGNATURE  → 402 with PAYMENT-REQUIRED (price + invoiceId).
- *   2. with PAYMENT-SIGNATURE → facilitator verify+settle → re-check availability
- *      → adapter.fulfil (mint) → return offer_id + AcceptOffer template.
+ * Safety model (review v0.4.1):
+ *  - XRP-01  Every POST quote is stored server-side (IntentStore) with the item,
+ *            network, payTo and each payable option (asset, issuer, amount),
+ *            price, rate lock and expiry. A payment must present a live quote for
+ *            the SAME item and match one of its options exactly; the facilitator
+ *            only sees requirements rebuilt from the quote. GET returns a sample
+ *            quote that is never stored, so it can never be paid.
+ *  - XRP-02  With a signature, availability is read from the source before and
+ *            after settlement; the cache is invalidated after a mint.
+ *  - XRP-03  Unverifiable availability → 503, nothing quoted or charged.
+ *  - XRP-07  One request claims an invoice (compare-and-set). Transitions from
+ *            `settling` on are journalled before the side effect. An unknown
+ *            settlement, a taken-after-payment name or a failed mint ends in a
+ *            reconciliation state with a reference; nothing is retried blindly.
+ *            Retries of a minted invoice replay the result; a `paid` invoice
+ *            resumes at the mint; an interrupted mint is recovered or parked.
+ *            Single-process store: run x402 on ONE instance.
  */
 import { randomUUID } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
-import { priceXrpFromTable } from '../lib/pricing-source.js';
-import { priceRlusd } from '../lib/pricing-source.js';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import { priceXrpFromTable, priceRlusd } from '../lib/pricing-source.js';
 import { createXrpDomainsAdapter } from '../adapters/xrpdomains-adapter.js';
-import type { MintAdapter } from '../lib/mint-adapter.js';
+import type { MintAdapter, MintResult } from '../lib/mint-adapter.js';
 import type { StablePaymentInfo } from '../lib/create-order.js';
+import { IntentStore, type PayOption, type PaymentIntent } from '../lib/x402-intents.js';
+import { requestToken, secretEquals } from '../lib/secret-compare.js';
 import {
   buildChallenge,
   buildRequirement,
@@ -37,23 +49,22 @@ import {
 import type { Deps } from '../types/deps.js';
 import type { Analytics } from '../lib/analytics.js';
 
-/** x402 max-timeout for a register quote (seconds) — also the stable lock TTL. */
+/** x402 max-timeout for a register quote (seconds) — also the quote TTL. */
 const X402_MAX_TIMEOUT = 600;
-
-/** Server-locked USD-stable quote, cached by invoiceId so settle uses OUR figure
- *  (rate + amount), never the client-echoed one (which could underpay). The USD
- *  amount is the same for every stable asset (RLUSD/USDC are both USD-pegged);
- *  the chosen asset's issuer/currency is resolved from config at settle. */
-interface StableLock {
-  amount: string; // decimal USD string, 2dp
-  lockedRate: number; // XRP/USD at 402 time
-  lockedAt: number; // unix seconds
-  lockedSource: string;
-}
 
 export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: Analytics): void {
   const { x402, rlusd, usdc, registration, webBase } = deps.config;
   const resourceUrl = webBase + '/mcp/x402/register';
+
+  // The intent journal is single-process: refuse to run the money path on a
+  // secondary PM2 instance rather than risk two processes claiming one invoice.
+  const instance = process.env.NODE_APP_INSTANCE;
+  const enabled = x402.enabled && (!instance || instance === '0');
+  if (x402.enabled && !enabled) {
+    console.error(`[xrpname-mcp] x402 register disabled on instance ${instance}: run it on a single instance.`);
+  }
+
+  const store = enabled ? new IntentStore({ file: x402.intentsFile }) : null;
 
   // Enabled USD-pegged IOU assets offered alongside XRP (payer picks in accepts[]).
   const stableAssets = [
@@ -61,270 +72,363 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
     { currency: 'USDC' as const, ...usdc },
   ].filter((s) => s.enabled);
 
-  // Build one PaymentRequirement per enabled stable asset for a given net XRP
-  // price, and lock the quote (USD amount + rate) in the cache keyed by invoiceId.
-  // The lock is what settle trusts — never the client-echoed amount — so a client
-  // can't underpay with a stale/low figure. Returns [] when no stable asset is
-  // enabled or no live XRP/USD rate is available (XRP-only 402 in that case).
-  async function stableAccepts(netXrp: number, invoiceId: string): Promise<PaymentRequirement[]> {
-    if (!stableAssets.length) return [];
+  /** Payable options for a net XRP price: XRP plus each enabled stable at the live rate. */
+  async function buildOptions(
+    netXrp: number,
+  ): Promise<{ options: PayOption[]; stableLock: PaymentIntent['stableLock'] }> {
+    const options: PayOption[] = [
+      { currency: 'XRP', asset: 'XRP', issuer: null, amount: String(Math.round(netXrp * 1_000_000)) },
+    ];
+    if (!stableAssets.length) return { options, stableLock: null };
     const table = await deps.api.getPricing().catch(() => null);
-    if (!table) return [];
-    const rate = await deps.api.getXrpUsdRate(table).catch(() => null);
-    if (!rate) return [];
-    const amountStr = priceRlusd(netXrp, rate).toFixed(2); // USD amount — same for every stable
-    const lock: StableLock = {
-      amount: amountStr,
-      lockedRate: rate,
-      lockedAt: Math.floor(Date.now() / 1000),
-      lockedSource: 'mcp',
-    };
-    await deps.cache.set(`x402q:${invoiceId}`, lock, X402_MAX_TIMEOUT);
-    return stableAssets.map((s) =>
-      buildRequirement(
-        registration.network,
-        registration.contractAddress,
-        { asset: s.currencyCode, amount: amountStr, issuer: s.issuer },
-        invoiceId,
-        x402.sourceTag,
-        X402_MAX_TIMEOUT,
-      ),
+    const rate = table ? await deps.api.getXrpUsdRate(table).catch(() => null) : null;
+    if (!rate) return { options, stableLock: null };
+    const usd = priceRlusd(netXrp, rate).toFixed(2); // same USD amount for every stable
+    for (const s of stableAssets) {
+      options.push({ currency: s.currency, asset: s.currencyCode, issuer: s.issuer, amount: usd });
+    }
+    return { options, stableLock: { lockedRate: rate, lockedAt: Math.floor(Date.now() / 1000), lockedSource: 'mcp' } };
+  }
+
+  function requirementFor(intent: PaymentIntent, o: PayOption): PaymentRequirement {
+    return buildRequirement(
+      intent.network,
+      intent.payTo,
+      { asset: o.asset, amount: o.amount, ...(o.issuer ? { issuer: o.issuer } : {}) },
+      intent.invoiceId,
+      intent.sourceTag,
+      intent.maxTimeoutSeconds,
     );
   }
 
   // GET → a representative 402 quote so directory crawlers (xrpl-ai.org) can
-  // discover + verify this resource without a domain body. Real registration is
-  // POST { domain } below (per-domain price). This quote is not completable via GET.
+  // discover + verify this resource. It is NOT stored, so it can never be paid:
+  // real registration is POST { domain } (per-domain price, stored quote).
   app.get('/mcp/x402/register', async (_req, reply) => {
-    if (!x402.enabled) return reply.code(404).send({ error: 'NOT_ENABLED' });
-    // Representative quote: a 5-character .xrp name at the current site price.
+    if (!enabled) return reply.code(404).send({ error: 'NOT_ENABLED' });
     const sampleXrp =
       x402.testPriceXrp > 0
         ? x402.testPriceXrp
         : (priceXrpFromTable(await deps.api.getPricing(), '.xrp', 5, false) ?? 0);
-    const amountDrops = String(Math.round(sampleXrp * 1_000_000));
+    const { options } = await buildOptions(sampleXrp);
     const invoiceId = makeInvoiceId('sample', randomUUID());
-    const stableReqs = await stableAccepts(sampleXrp, invoiceId);
+    const [xrp, ...stables] = options;
     const challenge = buildChallenge({
       network: registration.network,
       payTo: registration.contractAddress,
-      amountDrops,
+      amountDrops: (xrp as PayOption).amount,
       invoiceId,
       sourceTag: x402.sourceTag,
       resourceUrl,
-      description: 'Register an XRPName domain (.xrp/.xrpl/.xrpfi/.rlusd) via x402. Pay in XRP or a USD stablecoin (RLUSD/USDC). POST { domain } for the exact per-domain price; this is a representative quote.',
-      extraAccepts: stableReqs.length ? stableReqs : undefined,
+      description:
+        'Register an XRPName domain (.xrp/.xrpl/.xrpfi/.rlusd) via x402. Pay in XRP or a USD stablecoin. ' +
+        'This is a representative sample quote and cannot be paid: POST { domain } for a payable per-domain quote.',
+      extraAccepts: stables.length
+        ? stables.map((o) => buildRequirement(registration.network, registration.contractAddress, { asset: o.asset, amount: o.amount, issuer: o.issuer ?? undefined }, invoiceId, x402.sourceTag, X402_MAX_TIMEOUT))
+        : undefined,
     });
     reply.header('PAYMENT-REQUIRED', encodeHeader(challenge));
-    return reply.code(402).send({ ...challenge, note: 'POST { domain } to register a specific domain at its exact price.' });
+    return reply.code(402).send({ ...challenge, sample: true, note: 'POST { domain } to get a payable quote for a specific domain.' });
   });
 
-  // First (and currently only) adapter. To support another issuer later, select
-  // an adapter here (e.g. by a `kind` field on the request) — the rest is generic.
+  // Operator view of intents that need attention (token-gated: MCP_STATS_TOKEN).
+  app.get('/mcp/x402/intents', async (req, reply) => {
+    if (!store) return reply.code(404).send({ error: 'NOT_ENABLED' });
+    if (!secretEquals(requestToken(req.headers, req.query), deps.config.analytics.token)) {
+      return reply.code(401).send({ error: 'UNAUTHORIZED' });
+    }
+    return reply.header('Cache-Control', 'no-store').send({ open: store.open() });
+  });
+
   const adapter: MintAdapter = createXrpDomainsAdapter(deps);
 
-  // Mounted under /mcp so the existing `^mcp` IIS reverse-proxy rule routes it —
-  // no new web.config rule needed.
   app.post('/mcp/x402/register', async (req, reply) => {
-    if (!x402.enabled) return reply.code(404).send({ error: 'NOT_ENABLED' });
+    if (!enabled || !store) return reply.code(404).send({ error: 'NOT_ENABLED' });
 
-    // Coarse geo + raw IP for the audit trail (country is public; IP is only
-    // exposed in the token-gated detail view). Same CF/XFF order as index.ts.
-    const cfCountry = typeof req.headers['cf-ipcountry'] === 'string' ? (req.headers['cf-ipcountry'] as string) : null;
-    const cfIp = typeof req.headers['cf-connecting-ip'] === 'string'
-      ? (req.headers['cf-connecting-ip'] as string)
-      : typeof req.headers['x-forwarded-for'] === 'string'
-        ? ((req.headers['x-forwarded-for'] as string).split(',')[0] ?? '').trim() || req.ip
-        : req.ip;
+    const country = typeof req.headers['cf-ipcountry'] === 'string' ? (req.headers['cf-ipcountry'] as string) : null;
+    // Audit IP (unchanged here; hardened in XRP-05).
+    const cfIp = req.headers['cf-connecting-ip'];
+    const xff = req.headers['x-forwarded-for'];
+    const ip =
+      typeof cfIp === 'string' && cfIp
+        ? cfIp
+        : typeof xff === 'string' && xff
+          ? (xff.split(',')[0] ?? '').trim() || req.ip
+          : req.ip;
+    const refuse = (item: string, reason: string, extra: { payer?: string | null; amountXrp?: number } = {}) =>
+      analytics?.recordX402Refusal({ kind: 'register', item, reason, country, ip, ...extra });
 
-    // `domain` kept as the request field for the domain adapter (back-compat with
-    // the buy client + external agents). A generic gateway could accept `item`.
     const raw = (req.body as { domain?: unknown } | undefined)?.domain;
     const norm = adapter.normalizeItem(typeof raw === 'string' ? raw : '');
     if (!norm.ok) return reply.code(400).send({ error: 'INVALID_INPUT', message: norm.reason });
     const item = norm.item;
 
-    // Availability + price. The 402 quote may use the 60 s cache; once a payment
-    // signature is presented every check reads the source (XRP-02).
     const sigHeader = req.headers['payment-signature'];
-    const q = await adapter.quote(item, { fresh: Boolean(sigHeader) });
-    if (q.state === 'unknown') {
-      return reply.code(503).send({ error: 'AVAILABILITY_UNKNOWN', domain: item, detail: 'Availability could not be verified; nothing was quoted or charged. Retry shortly.' });
-    }
-    if (q.state === 'not_for_sale') return reply.code(400).send({ error: 'NOT_FOR_SALE', domain: item });
-    if (!q.available) return reply.code(409).send({ error: 'DOMAIN_TAKEN', domain: item });
 
-    // TEST override: X402_TEST_PRICE_XRP forces a fixed low price for a cheap live
-    // run — the backend must agree on the amount too (see route docstring).
-    let net = q.priceXrp;
-    let gross = q.grossXrp;
-    if (x402.testPriceXrp > 0) {
-      net = x402.testPriceXrp;
-      gross = x402.testPriceXrp;
-    }
-    const amountDrops = String(Math.round(net * 1_000_000));
-
-    // Step 1 — no signature yet → 402 challenge
+    // ── Step 1: no signature → availability (cache ok) + stored 402 quote ──────
     if (!sigHeader) {
-      const invoiceId = makeInvoiceId(item, randomUUID());
-      const stableReqs = await stableAccepts(net, invoiceId);
-      const challenge = buildChallenge({
+      const q = await adapter.quote(item);
+      if (q.state === 'unknown') return unavailableUnknown(reply, item);
+      if (q.state === 'not_for_sale') return reply.code(400).send({ error: 'NOT_FOR_SALE', domain: item });
+      if (!q.available) return reply.code(409).send({ error: 'DOMAIN_TAKEN', domain: item });
+
+      const net = x402.testPriceXrp > 0 ? x402.testPriceXrp : q.priceXrp;
+      const gross = x402.testPriceXrp > 0 ? x402.testPriceXrp : q.grossXrp;
+      const { options, stableLock } = await buildOptions(net);
+      const now = Date.now();
+      const intent = store.addQuote({
+        invoiceId: makeInvoiceId(item, randomUUID()),
+        purpose: 'register',
+        item,
         network: registration.network,
         payTo: registration.contractAddress,
-        amountDrops,
-        invoiceId,
         sourceTag: x402.sourceTag,
-        resourceUrl,
-        description: `${adapter.label} ${item} (${net} XRP)`,
-        extraAccepts: stableReqs.length ? stableReqs : undefined,
+        maxTimeoutSeconds: X402_MAX_TIMEOUT,
+        options,
+        priceXrp: net,
+        grossXrp: gross,
+        stableLock,
+        createdAt: now,
+        expiresAt: now + X402_MAX_TIMEOUT * 1000,
       });
+      const [xrp, ...stables] = options.map((o) => requirementFor(intent, o));
+      const challenge = {
+        ...buildChallenge({
+          network: intent.network,
+          payTo: intent.payTo,
+          amountDrops: (options[0] as PayOption).amount,
+          invoiceId: intent.invoiceId,
+          sourceTag: intent.sourceTag,
+          resourceUrl,
+          description: `${adapter.label} ${item} (${net} XRP)`,
+        }),
+        accepts: [xrp as PaymentRequirement, ...stables],
+      };
       reply.header('PAYMENT-REQUIRED', encodeHeader(challenge));
-      // Body mirrors the PAYMENT-REQUIRED header (full x402 v2 PaymentRequired,
-      // incl. the `resource` object) plus convenience fields.
       return reply.code(402).send({
         ...challenge,
         domain: item,
         price_xrp: net,
-        ...(stableReqs[0] ? { price_usd: Number(stableReqs[0].amount) } : {}),
+        ...(stables[0] ? { price_usd: Number(stables[0].amount) } : {}),
+        reference: intent.invoiceId,
+        expires_at: new Date(intent.expiresAt).toISOString(),
       });
     }
 
-    // Step 2 — settle via facilitator
+    // ── Step 2: signature → match it to OUR stored quote (XRP-01) ─────────────
     const sig = decodeHeader<PaymentSignature>(Array.isArray(sigHeader) ? sigHeader[0] : sigHeader);
-    if (!sig?.payload?.signedTxBlob) return reply.code(400).send({ error: 'BAD_SIGNATURE' });
-
-    // Rebuild the SERVER's authoritative requirement (payTo/amount/sourceTag are
-    // ours; invoiceId comes from the client so the on-chain binding matches).
-    // Asset-aware: if the client chose RLUSD (accepted.asset !== "XRP"), trust the
-    // cached lock (server-generated amount + rate), not the client-echoed amount.
-    const clientInvoiceId = String((sig.accepted?.extra as { invoiceId?: unknown } | undefined)?.invoiceId ?? '');
-    const chosenAsset = String(sig.accepted?.asset ?? 'XRP');
-    const payWithStable = chosenAsset !== 'XRP';
-
-    let requirement: PaymentRequirement | undefined;
-    let stableInfo: StablePaymentInfo | undefined;
-    let chosenCurrency: 'XRP' | 'RLUSD' | 'USDC' = 'XRP';
-    if (payWithStable) {
-      const s = stableAssets.find((a) => a.currencyCode === chosenAsset);
-      if (!s) return reply.code(400).send({ error: 'UNSUPPORTED_ASSET', asset: chosenAsset });
-      chosenCurrency = s.currency;
-      const lock = await deps.cache.get<StableLock>(`x402q:${clientInvoiceId}`);
-      if (!lock) {
-        analytics?.recordX402Refusal({ kind: 'register', item, reason: 'QUOTE_EXPIRED', amountXrp: net, country: cfCountry, ip: cfIp });
-        return reply.code(402).send({ error: 'QUOTE_EXPIRED', detail: `${s.currency} quote lock expired — request a fresh 402.` });
-      }
-      requirement = buildRequirement(
-        registration.network,
-        registration.contractAddress,
-        { asset: s.currencyCode, amount: lock.amount, issuer: s.issuer },
-        clientInvoiceId,
-        x402.sourceTag,
-        X402_MAX_TIMEOUT,
-      );
-      stableInfo = {
-        lockedRate: lock.lockedRate,
-        lockedAt: lock.lockedAt,
-        lockedSource: lock.lockedSource,
-        amount: lock.amount,
-        issuer: s.issuer,
-        currencyCode: s.currencyCode,
-      };
-    } else {
-      [requirement] = buildChallenge({
-        network: registration.network,
-        payTo: registration.contractAddress,
-        amountDrops,
-        invoiceId: clientInvoiceId,
-        sourceTag: x402.sourceTag,
-      }).accepts;
+    if (!sig?.payload?.signedTxBlob || !sig.accepted) return reply.code(400).send({ error: 'BAD_SIGNATURE' });
+    const invoiceId = String((sig.accepted.extra as { invoiceId?: unknown } | undefined)?.invoiceId ?? '');
+    const intent = invoiceId ? store.get(invoiceId) : null;
+    if (!intent) {
+      refuse(item, 'QUOTE_UNKNOWN');
+      return reply.code(402).send({ error: 'QUOTE_UNKNOWN', detail: 'No payable quote with this invoice — POST { domain } for a fresh 402.' });
     }
-    if (!requirement) return reply.code(500).send({ error: 'REQUIREMENT_BUILD_FAILED' });
-
-    const settle = await settleWithFacilitator(x402.facilitatorUrl, sig, requirement);
-    if (!settle.success || !settle.transaction || !settle.payer) {
-      analytics?.recordX402Refusal({ kind: 'register', item, reason: settle.error || 'PAYMENT_FAILED', amountXrp: net, country: cfCountry, ip: cfIp });
-      return reply.code(402).send({ error: 'PAYMENT_FAILED', detail: settle.error });
+    if (intent.purpose !== 'register' || intent.item !== item) {
+      refuse(item, 'QUOTE_MISMATCH');
+      return reply.code(400).send({ error: 'QUOTE_MISMATCH', detail: 'This invoice was issued for a different domain.' });
     }
-    const payer = settle.payer;
-    const paymentTx = settle.transaction;
 
-    // Race re-check straight from the source (XRP-02): taken after payment → no
-    // mint; return the payment reference so it can be reconciled/refunded.
-    let q2: Awaited<ReturnType<typeof adapter.quote>> | null = null;
+    // Idempotency / recovery by state (XRP-07).
+    switch (intent.state) {
+      case 'minted':
+        return sendMinted(reply, intent);
+      case 'settling':
+      case 'minting':
+        if (intent.updatedAt > Date.now() - 120_000) {
+          return reply.code(409).send({ error: 'IN_PROGRESS', reference: intent.invoiceId });
+        }
+        if (intent.state === 'minting') return resumeMint(reply, intent);
+        // A settle older than 2 min with no outcome (crash/restart): unknown.
+        store.transition(intent.invoiceId, ['settling'], 'settle_unknown', { reason: 'SETTLE_INTERRUPTED' }, 'interrupted');
+        return reconciliation(reply, store.get(intent.invoiceId) as PaymentIntent);
+      case 'settle_unknown':
+      case 'needs_reconciliation':
+        return reconciliation(reply, intent);
+      case 'paid':
+        return afterPayment(reply, intent);
+      case 'quoted':
+      case 'declined':
+      case 'cancelled':
+        break;
+    }
+
+    if (Date.now() > intent.expiresAt) {
+      refuse(item, 'QUOTE_EXPIRED');
+      return reply.code(402).send({ error: 'QUOTE_EXPIRED', detail: 'Quote expired — POST { domain } for a fresh 402.' });
+    }
+
+    const accepted = sig.accepted;
+    const acceptedIssuer = (accepted.extra as { issuer?: unknown } | undefined)?.issuer ?? null;
+    const chosen = intent.options.find(
+      (o) => o.asset === String(accepted.asset ?? '') && (o.issuer ?? null) === (acceptedIssuer ?? null),
+    );
+    const termsMatch =
+      chosen &&
+      (accepted.amount === undefined || String(accepted.amount) === chosen.amount) &&
+      (accepted.payTo === undefined || accepted.payTo === intent.payTo) &&
+      (accepted.network === undefined || accepted.network === caip2(intent.network));
+    if (!chosen || !termsMatch) {
+      refuse(item, 'TERMS_MISMATCH');
+      return reply.code(400).send({ error: 'QUOTE_MISMATCH', detail: 'Payment terms do not match the quote (asset, issuer, amount, payTo or network).' });
+    }
+
+    // Fresh availability before charging (XRP-02 / XRP-03).
+    const pre = await adapter.quote(item, { fresh: true });
+    if (pre.state === 'unknown') return unavailableUnknown(reply, item);
+    if (!pre.available) {
+      refuse(item, 'DOMAIN_TAKEN');
+      return reply.code(409).send({ error: 'DOMAIN_TAKEN', domain: item });
+    }
+
+    // Claim the invoice (journalled before the facilitator is called).
+    const claimed = store.transition(intent.invoiceId, ['quoted', 'declined', 'cancelled'], 'settling', { chosen }, chosen.currency);
+    if (!claimed) return reply.code(409).send({ error: 'IN_PROGRESS', reference: intent.invoiceId });
+
+    const settle = await settleWithFacilitator(x402.facilitatorUrl, sig, requirementFor(intent, chosen));
+    if (settle.outcome === 'declined') {
+      store.transition(intent.invoiceId, ['settling'], 'declined', { reason: settle.error ?? 'PAYMENT_FAILED' });
+      refuse(item, settle.error || 'PAYMENT_FAILED', { amountXrp: intent.priceXrp });
+      return reply.code(402).send({ error: 'PAYMENT_FAILED', detail: settle.error, reference: intent.invoiceId });
+    }
+    if (settle.outcome === 'unknown' || !settle.transaction || !settle.payer) {
+      const u = store.transition(intent.invoiceId, ['settling'], 'settle_unknown', {
+        reason: settle.error ?? 'SETTLEMENT_UNKNOWN',
+        ...(settle.transaction ? { paymentTx: settle.transaction } : {}),
+        ...(settle.payer ? { payer: settle.payer } : {}),
+      });
+      refuse(item, 'SETTLEMENT_UNKNOWN', { payer: settle.payer, amountXrp: intent.priceXrp });
+      return reconciliation(reply, u as PaymentIntent, 502);
+    }
+    const paid = store.transition(intent.invoiceId, ['settling'], 'paid', { payer: settle.payer, paymentTx: settle.transaction });
+    return afterPayment(reply, paid as PaymentIntent);
+  });
+
+  /** Funds are on ledger: re-check availability, then mint exactly once. */
+  async function afterPayment(reply: FastifyReply, intent: PaymentIntent) {
+    const s = store as IntentStore;
+    let post: Awaited<ReturnType<typeof adapter.quote>> | null = null;
     try {
-      q2 = await adapter.quote(item, { fresh: true });
+      post = await adapter.quote(intent.item, { fresh: true });
     } catch {
-      q2 = null;
+      post = null;
     }
-    if (!q2 || !q2.available) {
-      const reason = !q2 || q2.state === 'unknown' ? 'AVAILABILITY_UNKNOWN_AFTER_PAYMENT' : 'DOMAIN_TAKEN_AFTER_PAYMENT';
-      analytics?.recordX402Refusal({ kind: 'register', item, reason, payer, amountXrp: net, country: cfCountry, ip: cfIp });
-      return reply.code(409).send({ error: reason, domain: item, payment_tx: paymentTx, reference: clientInvoiceId });
+    if (!post || !post.available) {
+      const reason = !post || post.state === 'unknown' ? 'AVAILABILITY_UNKNOWN_AFTER_PAYMENT' : 'DOMAIN_TAKEN_AFTER_PAYMENT';
+      const r = s.transition(intent.invoiceId, ['paid'], 'needs_reconciliation', { reason });
+      analytics?.recordX402Refusal({ kind: 'register', item: intent.item, reason, payer: intent.payer, amountXrp: intent.priceXrp });
+      return reconciliation(reply, r ?? intent, 409, reason);
     }
 
-    // Fulfil via the adapter (v3 createOrder for XRPDomains). If it times out or
-    // errors but the mint may have completed backend-side, recover the offer so
-    // the paid agent can still take custody (else the payment is stranded).
-    let mint: Awaited<ReturnType<typeof adapter.fulfil>>;
+    const minting = s.transition(intent.invoiceId, ['paid'], 'minting');
+    if (!minting) return reply.code(409).send({ error: 'IN_PROGRESS', reference: intent.invoiceId });
+
+    let mint: MintResult;
     try {
       mint = await adapter.fulfil({
-        item,
-        payer,
-        paymentTx,
-        priceXrp: net,
-        grossXrp: gross,
-        currency: chosenCurrency,
-        stable: stableInfo,
+        item: intent.item,
+        payer: intent.payer as string,
+        paymentTx: intent.paymentTx as string,
+        priceXrp: intent.priceXrp,
+        grossXrp: intent.grossXrp,
+        currency: intent.chosen?.currency ?? 'XRP',
+        stable: stableInfo(intent),
       });
     } catch (err) {
       mint = { ok: false, nftokenId: null, offerId: null, mintTx: null, raw: String((err as Error).message) };
     }
-    if ((!mint.ok || !mint.offerId) && adapter.recover) {
-      const recovered = await adapter.recover({ item, payer }).catch(() => null);
+    if (!mint.ok || !mint.offerId) {
+      // The mint may have completed backend-side: look for the offer first.
+      const recovered = adapter.recover ? await adapter.recover({ item: intent.item, payer: intent.payer as string }).catch(() => null) : null;
       if (recovered?.ok && recovered.offerId) mint = recovered;
     }
+    return finishMint(reply, minting, mint);
+  }
+
+  /** A mint was in flight when the process stopped: recover it, never mint again blindly. */
+  async function resumeMint(reply: FastifyReply, intent: PaymentIntent) {
+    const recovered = adapter.recover ? await adapter.recover({ item: intent.item, payer: intent.payer as string }).catch(() => null) : null;
+    return finishMint(reply, intent, recovered ?? { ok: false, nftokenId: null, offerId: null, mintTx: null, raw: 'MINT_INTERRUPTED' });
+  }
+
+  async function finishMint(reply: FastifyReply, intent: PaymentIntent, mint: MintResult) {
+    const s = store as IntentStore;
     if (!mint.ok || !mint.offerId) {
-      analytics?.recordX402Refusal({ kind: 'register', item, reason: 'MINT_FAILED', payer, amountXrp: net, country: cfCountry, ip: cfIp });
-      return reply.code(502).send({ error: 'MINT_FAILED', domain: item, payment_tx: paymentTx });
+      const r = s.transition(intent.invoiceId, ['minting'], 'needs_reconciliation', { reason: 'MINT_FAILED' });
+      analytics?.recordX402Refusal({ kind: 'register', item: intent.item, reason: 'MINT_FAILED', payer: intent.payer, amountXrp: intent.priceXrp });
+      return reconciliation(reply, r ?? intent, 502, 'MINT_FAILED');
     }
+    const done = s.transition(intent.invoiceId, ['minting'], 'minted', {
+      offerId: mint.offerId,
+      nftokenId: mint.nftokenId,
+      mintTx: mint.mintTx,
+    }) as PaymentIntent;
 
-    // The name is now registered: drop cached "available" answers (XRP-02).
-    await adapter.invalidate?.(item).catch(() => undefined);
-
-    // Post-mint admin notification (Telegram), fire-and-forget.
-    adapter.onMinted?.({ item, payer, priceXrp: net, mintTx: mint.mintTx });
-
-    // Record x402 on-chain activity for the public dashboard.
+    await adapter.invalidate?.(intent.item).catch(() => undefined); // XRP-02
+    adapter.onMinted?.({ item: intent.item, payer: intent.payer as string, priceXrp: intent.priceXrp, mintTx: mint.mintTx });
+    const stable = stableInfo(intent);
     analytics?.recordX402({
       kind: 'register',
-      item,
-      amountXrp: net,
-      payer,
-      tx: paymentTx,
+      item: intent.item,
+      amountXrp: intent.priceXrp,
+      payer: intent.payer as string,
+      tx: intent.paymentTx as string,
       mintTx: mint.mintTx,
-      payTo: registration.contractAddress,
-      country: cfCountry,
-      ip: cfIp,
-      currency: chosenCurrency,
-      amountPaid: payWithStable && stableInfo ? Number(stableInfo.amount) : net,
+      payTo: intent.payTo,
+      currency: intent.chosen?.currency ?? 'XRP',
+      amountPaid: stable ? Number(stable.amount) : intent.priceXrp,
     });
+    return sendMinted(reply, done);
+  }
 
+  function sendMinted(reply: FastifyReply, intent: PaymentIntent) {
+    const stable = stableInfo(intent);
     reply.header(
       'PAYMENT-RESPONSE',
-      encodeHeader({ success: true, transaction: paymentTx, network: caip2(registration.network), payer }),
+      encodeHeader({ success: true, transaction: intent.paymentTx, network: caip2(intent.network), payer: intent.payer }),
     );
     return reply.code(200).send({
       minted: true,
-      domain: item,
-      owner: payer,
-      paid_currency: chosenCurrency,
-      ...(payWithStable && stableInfo ? { paid_amount: stableInfo.amount, locked_rate: stableInfo.lockedRate } : {}),
-      nftoken_id: mint.nftokenId,
-      offer_id: mint.offerId,
-      mint_tx: mint.mintTx,
-      payment_tx: paymentTx,
-      // Agent signs this to take custody (decision §1).
-      accept_offer_template: adapter.acceptTemplate(payer, mint.offerId, item),
+      domain: intent.item,
+      owner: intent.payer,
+      paid_currency: intent.chosen?.currency ?? 'XRP',
+      ...(stable ? { paid_amount: stable.amount, locked_rate: stable.lockedRate } : {}),
+      nftoken_id: intent.nftokenId ?? null,
+      offer_id: intent.offerId,
+      mint_tx: intent.mintTx ?? null,
+      payment_tx: intent.paymentTx,
+      reference: intent.invoiceId,
+      // Agent signs this to take custody.
+      accept_offer_template: adapter.acceptTemplate(intent.payer as string, intent.offerId as string, intent.item),
     });
-  });
+  }
+
+  function reconciliation(reply: FastifyReply, intent: PaymentIntent, code = 409, error = 'RECONCILIATION_REQUIRED') {
+    return reply.code(code).send({
+      error,
+      domain: intent.item,
+      state: intent.state,
+      reason: intent.reason ?? null,
+      payment_tx: intent.paymentTx ?? null,
+      reference: intent.invoiceId,
+      detail:
+        'The payment may have been received but the registration did not complete. Keep this reference; ' +
+        'it will be reconciled (completed or refunded). Do not pay again for this domain.',
+    });
+  }
+
+  function unavailableUnknown(reply: FastifyReply, item: string) {
+    return reply.code(503).send({
+      error: 'AVAILABILITY_UNKNOWN',
+      domain: item,
+      detail: 'Availability could not be verified; nothing was quoted or charged. Retry shortly.',
+    });
+  }
+
+  /** createOrder stable fields from the quote's rate lock + the chosen stable option. */
+  function stableInfo(intent: PaymentIntent): StablePaymentInfo | undefined {
+    const o = intent.chosen;
+    if (!o || o.currency === 'XRP' || !intent.stableLock || !o.issuer) return undefined;
+    return { ...intent.stableLock, amount: o.amount, issuer: o.issuer, currencyCode: o.asset };
+  }
 }

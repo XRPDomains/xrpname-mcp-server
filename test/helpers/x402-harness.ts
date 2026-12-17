@@ -37,6 +37,10 @@ export interface World {
   pendingOffers: Array<Record<string, unknown>>;
   xrpUsd: number;
   txCounter: number;
+  /** Delay the facilitator settle reply (ms) to overlap concurrent requests. */
+  settleDelayMs: number;
+  /** checkDomains answers HTTP 500 from this call number on (0 = never). */
+  checkFailFrom: number;
 }
 
 export function newWorld(over: Partial<World> = {}): World {
@@ -54,6 +58,8 @@ export function newWorld(over: Partial<World> = {}): World {
     pendingOffers: [],
     xrpUsd: 2,
     txCounter: 0,
+    settleDelayMs: 0,
+    checkFailFrom: 0,
     ...over,
   };
 }
@@ -71,6 +77,7 @@ export function stubWorld(w: World): void {
       if (url.pathname === '/config/app.config.json') return json({ version: 1, pricing: PRICING_SNAPSHOT });
       if (url.pathname.endsWith('/checkDomains')) {
         w.checkCalls += 1;
+        if (w.checkFailFrom && w.checkCalls >= w.checkFailFrom) return json({ error: 'down' }, 500);
         const names = (url.searchParams.get('domain') ?? '').split(',').filter(Boolean);
         const rows = names.map((d) => {
           const s = w.status[d] ?? 'available';
@@ -103,6 +110,7 @@ export function stubWorld(w: World): void {
       if (url.pathname === '/settle') {
         w.settleCalls += 1;
         w.settleBodies.push(body);
+        if (w.settleDelayMs) await new Promise((r) => setTimeout(r, w.settleDelayMs));
         if (w.settleMode === 'timeout') throw new Error('The operation was aborted due to timeout');
         if (w.settleMode === 'declined') return json({ success: false, errorReason: 'insufficient_funds' });
         w.txCounter += 1;

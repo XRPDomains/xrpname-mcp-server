@@ -24,8 +24,9 @@ jobs:
       - name: Verify public npm release
         run: |
           set -eu
-          ./mcp-publisher wait-for-npm --timeout 15m
-          test "$(npm view @xrpname/xrpname-mcp@0.4.1 dist.integrity --prefer-online)" = 'sha512-bB/SPdBigOB+V9xeI15kGg2PR7S1bI+X1rJFbdr61Cb/U4/2XVp+MvrAeol4Q5M/HDBSFZ4W/ABMCdCLE0ybqQ=='
+          curl -fsSL --retry 30 --retry-delay 20 --retry-all-errors https://registry.npmjs.org/@xrpname/xrpname-mcp/-/xrpname-mcp-0.4.1.tgz -o release.tgz
+          echo '5dc2737cbffa77eb64b20438b7693b3620c4ccd7cf51da01b01f0a9d21e40fa6  release.tgz' | sha256sum -c -
+          ./mcp-publisher wait-for-npm --timeout 5m
       - name: Publish organization server
         run: |
           set -eu

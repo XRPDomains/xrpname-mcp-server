@@ -144,8 +144,10 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
     if (!norm.ok) return reply.code(400).send({ error: 'INVALID_INPUT', message: norm.reason });
     const item = norm.item;
 
-    // Availability + price (fresh)
-    const q = await adapter.quote(item);
+    // Availability + price. The 402 quote may use the 60 s cache; once a payment
+    // signature is presented every check reads the source (XRP-02).
+    const sigHeader = req.headers['payment-signature'];
+    const q = await adapter.quote(item, { fresh: Boolean(sigHeader) });
     if (q.state === 'unknown') {
       return reply.code(503).send({ error: 'AVAILABILITY_UNKNOWN', domain: item, detail: 'Availability could not be verified; nothing was quoted or charged. Retry shortly.' });
     }
@@ -163,7 +165,6 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
     const amountDrops = String(Math.round(net * 1_000_000));
 
     // Step 1 — no signature yet → 402 challenge
-    const sigHeader = req.headers['payment-signature'];
     if (!sigHeader) {
       const invoiceId = makeInvoiceId(item, randomUUID());
       const stableReqs = await stableAccepts(net, invoiceId);
@@ -247,11 +248,18 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
     const payer = settle.payer;
     const paymentTx = settle.transaction;
 
-    // Race re-check: taken after payment → surface for refund
-    const q2 = await adapter.quote(item);
-    if (!q2.available) {
-      analytics?.recordX402Refusal({ kind: 'register', item, reason: 'DOMAIN_TAKEN_AFTER_PAYMENT', payer, amountXrp: net, country: cfCountry, ip: cfIp });
-      return reply.code(409).send({ error: 'DOMAIN_TAKEN_AFTER_PAYMENT', domain: item, payment_tx: paymentTx });
+    // Race re-check straight from the source (XRP-02): taken after payment → no
+    // mint; return the payment reference so it can be reconciled/refunded.
+    let q2: Awaited<ReturnType<typeof adapter.quote>> | null = null;
+    try {
+      q2 = await adapter.quote(item, { fresh: true });
+    } catch {
+      q2 = null;
+    }
+    if (!q2 || !q2.available) {
+      const reason = !q2 || q2.state === 'unknown' ? 'AVAILABILITY_UNKNOWN_AFTER_PAYMENT' : 'DOMAIN_TAKEN_AFTER_PAYMENT';
+      analytics?.recordX402Refusal({ kind: 'register', item, reason, payer, amountXrp: net, country: cfCountry, ip: cfIp });
+      return reply.code(409).send({ error: reason, domain: item, payment_tx: paymentTx, reference: clientInvoiceId });
     }
 
     // Fulfil via the adapter (v3 createOrder for XRPDomains). If it times out or
@@ -279,6 +287,9 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
       analytics?.recordX402Refusal({ kind: 'register', item, reason: 'MINT_FAILED', payer, amountXrp: net, country: cfCountry, ip: cfIp });
       return reply.code(502).send({ error: 'MINT_FAILED', domain: item, payment_tx: paymentTx });
     }
+
+    // The name is now registered: drop cached "available" answers (XRP-02).
+    await adapter.invalidate?.(item).catch(() => undefined);
 
     // Post-mint admin notification (Telegram), fire-and-forget.
     adapter.onMinted?.({ item, payer, priceXrp: net, mintTx: mint.mintTx });

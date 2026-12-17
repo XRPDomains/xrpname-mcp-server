@@ -67,4 +67,6 @@ export interface MintAdapter {
   onMinted?(input: { item: string; payer: string; priceXrp: number; mintTx: string | null }): void;
   /** The NFTokenAcceptOffer template the buyer signs to take custody. */
   acceptTemplate(payer: string, offerId: string, item: string): Record<string, unknown>;
+  /** Drop cached availability/profile data for the item (after a mint). */
+  invalidate?(item: string): Promise<void>;
 }

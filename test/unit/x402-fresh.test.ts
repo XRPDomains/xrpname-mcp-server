@@ -1,0 +1,49 @@
+/**
+ * XRP-02 - payment-path availability checks must read the source, not the
+ * 60 s cache, and a mint must invalidate the cached answer.
+ */
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { newWorld, makeApp, quote, pay } from '../helpers/x402-harness.js';
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('XRP-02 fresh availability on the payment path', () => {
+  it('re-reads the source before settlement: taken meanwhile -> no charge', async () => {
+    const w = newWorld();
+    const { app } = await makeApp(w);
+    const q = await quote(app, 'fresh.xrp'); // caches "available"
+    expect(q.status).toBe(402);
+    w.status['fresh.xrp'] = 'registered'; // someone else registers it
+    const r = await pay(app, 'fresh.xrp', q.body.accepts[0]);
+    expect(r.status).toBe(409);
+    expect(r.body.error).toBe('DOMAIN_TAKEN');
+    expect(w.settleCalls).toBe(0); // never charged
+    expect(w.checkCalls).toBe(2); // the pre-settlement check hit the source
+  });
+
+  it('taken after settlement -> no mint, payment reference returned', async () => {
+    const w = newWorld();
+    const { app } = await makeApp(w);
+    const q = await quote(app, 'race.xrp');
+    // 2nd source read (pre-settlement) still available, then it flips.
+    w.flips.push({ afterCall: 2, domain: 'race.xrp', to: 'registered' });
+    const r = await pay(app, 'race.xrp', q.body.accepts[0]);
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ error: 'DOMAIN_TAKEN_AFTER_PAYMENT', payment_tx: 'PAYTX1' });
+    expect(r.body.reference).toBeTruthy();
+    expect(w.settleCalls).toBe(1);
+    expect(w.createOrderCalls).toBe(0);
+    expect(w.checkCalls).toBe(3); // quote, pre-settlement, post-settlement: all from source
+  });
+
+  it('a successful mint invalidates the cached availability', async () => {
+    const w = newWorld();
+    const { app, deps } = await makeApp(w);
+    const q = await quote(app, 'minted.xrp');
+    const r = await pay(app, 'minted.xrp', q.body.accepts[0]);
+    expect(r.status).toBe(200);
+    w.status['minted.xrp'] = 'registered';
+    const [after] = await deps.api.checkDomains(['minted.xrp']); // ordinary (cached) lookup
+    expect(after?.status).toBe('registered');
+  });
+});

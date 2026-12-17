@@ -108,5 +108,9 @@ export function createXrpDomainsAdapter(deps: Deps): MintAdapter {
     acceptTemplate(payer: string, offerId: string, item: string): Record<string, unknown> {
       return buildAcceptOfferTemplate(payer, offerId, item);
     },
+
+    invalidate(item: string): Promise<void> {
+      return deps.api.invalidateDomain(item);
+    },
   };
 }

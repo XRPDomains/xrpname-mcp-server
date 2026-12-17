@@ -47,3 +47,22 @@ describe('XRP-02 fresh availability on the payment path', () => {
     expect(after?.status).toBe('registered');
   });
 });
+
+describe('XRP-03 backend failure on the payment path', () => {
+  it('backend down at quote time -> 503, no quote', async () => {
+    const w = newWorld({ checkFailFrom: 1 });
+    const { app } = await makeApp(w);
+    const q = await quote(app, 'down.xrp');
+    expect(q.status).toBe(503);
+    expect(q.body.error).toBe('AVAILABILITY_UNKNOWN');
+  });
+
+  it('backend down before settlement -> 503, nothing charged', async () => {
+    const w = newWorld({ checkFailFrom: 2 });
+    const { app } = await makeApp(w);
+    const q = await quote(app, 'down.xrp');
+    const r = await pay(app, 'down.xrp', q.body.accepts[0]);
+    expect(r.status).toBe(503);
+    expect(w.settleCalls).toBe(0);
+  });
+});

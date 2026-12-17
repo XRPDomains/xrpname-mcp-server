@@ -160,7 +160,7 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
 
     // ── Step 1: no signature → availability (cache ok) + stored 402 quote ──────
     if (!sigHeader) {
-      const q = await adapter.quote(item);
+      const q = await safeQuote(item, false);
       if (q.state === 'unknown') return unavailableUnknown(reply, item);
       if (q.state === 'not_for_sale') return reply.code(400).send({ error: 'NOT_FOR_SALE', domain: item });
       if (!q.available) return reply.code(409).send({ error: 'DOMAIN_TAKEN', domain: item });
@@ -267,7 +267,7 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
     }
 
     // Fresh availability before charging (XRP-02 / XRP-03).
-    const pre = await adapter.quote(item, { fresh: true });
+    const pre = await safeQuote(item, true);
     if (pre.state === 'unknown') return unavailableUnknown(reply, item);
     if (!pre.available) {
       refuse(item, 'DOMAIN_TAKEN');
@@ -408,6 +408,15 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
         'The payment may have been received but the registration did not complete. Keep this reference; ' +
         'it will be reconciled (completed or refunded). Do not pay again for this domain.',
     });
+  }
+
+  /** adapter.quote that maps backend failures to `unknown` (XRP-03: 503, never a quote or charge). */
+  async function safeQuote(item: string, fresh: boolean): Promise<Awaited<ReturnType<typeof adapter.quote>>> {
+    try {
+      return await adapter.quote(item, { fresh });
+    } catch {
+      return { available: false, state: 'unknown', priceXrp: 0, grossXrp: 0 };
+    }
   }
 
   function unavailableUnknown(reply: FastifyReply, item: string) {

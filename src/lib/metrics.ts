@@ -14,6 +14,8 @@
  *   process_uptime_seconds                  gauge
  */
 
+import { boundLabel } from './labels.js';
+
 const DURATION_BUCKETS = [0.05, 0.1, 0.25, 0.5, 1, 2, 5]; // seconds
 
 interface Histogram {
@@ -35,7 +37,8 @@ export class Metrics {
 
   /** Record a completed tool/HTTP request. */
   recordRequest(tool: string, outcome: 'ok' | 'error', durationSec: number): void {
-    this.bump(`mcp_requests_total|tool=${sanitize(tool)}|outcome=${outcome}`);
+    // Bounded label set (XRP-06): unknown tools/methods share one series.
+    this.bump(`mcp_requests_total|tool=${sanitize(boundLabel(tool))}|outcome=${outcome}`);
     this.observeDuration(durationSec);
   }
 

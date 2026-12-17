@@ -35,6 +35,7 @@ import type { MintAdapter, MintResult } from '../lib/mint-adapter.js';
 import type { StablePaymentInfo } from '../lib/create-order.js';
 import { IntentStore, type PayOption, type PaymentIntent } from '../lib/x402-intents.js';
 import { requestToken, secretEquals } from '../lib/secret-compare.js';
+import { clientIp } from '../lib/client-ip.js';
 import {
   buildChallenge,
   buildRequirement,
@@ -146,15 +147,7 @@ export function registerX402Route(app: FastifyInstance, deps: Deps, analytics?: 
     if (!enabled || !store) return reply.code(404).send({ error: 'NOT_ENABLED' });
 
     const country = typeof req.headers['cf-ipcountry'] === 'string' ? (req.headers['cf-ipcountry'] as string) : null;
-    // Audit IP (unchanged here; hardened in XRP-05).
-    const cfIp = req.headers['cf-connecting-ip'];
-    const xff = req.headers['x-forwarded-for'];
-    const ip =
-      typeof cfIp === 'string' && cfIp
-        ? cfIp
-        : typeof xff === 'string' && xff
-          ? (xff.split(',')[0] ?? '').trim() || req.ip
-          : req.ip;
+    const ip = clientIp(req, deps.config.trustedProxy); // XRP-05: shared, proxy-aware
     const refuse = (item: string, reason: string, extra: { payer?: string | null; amountXrp?: number } = {}) =>
       analytics?.recordX402Refusal({ kind: 'register', item, reason, country, ip, ...extra });
 

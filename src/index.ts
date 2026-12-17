@@ -22,6 +22,7 @@ import { checkRateLimit, resolveLimit } from './lib/rate-limit.js';
 import { Analytics } from './lib/analytics.js';
 import { STATS_HTML } from './lib/stats-page.js';
 import { requestToken, secretEquals } from './lib/secret-compare.js';
+import { clientIp } from './lib/client-ip.js';
 import { registerX402Route } from './routes/x402-register.js';
 import { registerGatewayRoutes } from './routes/x402-gateway.js';
 
@@ -58,14 +59,6 @@ function requestLabel(p: ParsedReq): string {
   return p.tool ?? p.method;
 }
 
-/** Real client IP behind Cloudflare/IIS reverse proxy. */
-function clientIp(req: { headers: Record<string, unknown>; ip: string }): string {
-  const cf = req.headers['cf-connecting-ip'];
-  if (typeof cf === 'string' && cf) return cf;
-  const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff) return (xff.split(',')[0] ?? '').trim() || req.ip;
-  return req.ip;
-}
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -85,9 +78,9 @@ async function main(): Promise<void> {
     const parsed = parseReq(req.body);
     // Rate limit (§12.1) — keyed by DEV_ADDRESS when set, else by IP.
     if (config.rateLimit.enabled) {
-      // Key by the real client IP: behind IIS/Cloudflare req.ip is always the
-      // proxy (127.0.0.1), which would make every caller share one bucket.
-      const { key, limit } = resolveLimit(config.rateLimit, deps.authAddress, clientIp(req));
+      // Key by the real client IP (XRP-05): forwarding headers count only when
+      // the peer is a configured trusted proxy (IIS on loopback in production).
+      const { key, limit } = resolveLimit(config.rateLimit, deps.authAddress, clientIp(req, config.trustedProxy));
       const rl = await checkRateLimit(deps.cache, key, limit, config.rateLimit.windowSec);
       reply.header('RateLimit-Limit', String(rl.limit));
       reply.header('RateLimit-Remaining', String(rl.remaining));
@@ -112,7 +105,7 @@ async function main(): Promise<void> {
     // Stateless: new server + transport per request.
     const startMs = Date.now();
     const label = requestLabel(parsed);
-    const ip = clientIp(req);
+    const ip = clientIp(req, config.trustedProxy);
     const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null;
     const country = typeof req.headers['cf-ipcountry'] === 'string' ? req.headers['cf-ipcountry'] : null;
     let outcome: 'ok' | 'error' = 'ok';

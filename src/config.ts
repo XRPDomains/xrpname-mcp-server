@@ -4,6 +4,7 @@
  */
 import 'dotenv/config';
 import { readFileSync } from 'node:fs';
+import { parseTrustedProxy, type TrustedProxyConfig } from './lib/client-ip.js';
 
 export interface RateLimitConfig {
   enabled: boolean;
@@ -94,6 +95,8 @@ export interface Config {
   /** Bind address. Use 127.0.0.1 behind a reverse proxy (IIS/nginx) so the
    *  Node port is never reachable from the public interface. */
   host: string;
+  /** Proxies whose forwarding headers are trusted for the client IP (XRP-05). */
+  trustedProxy: TrustedProxyConfig;
   webBase: string;
   rateLimit: RateLimitConfig;
   analytics: AnalyticsConfig;
@@ -126,6 +129,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     logLevel: env.LOG_LEVEL ?? 'info',
     port: num(env.PORT, 3000),
     host: env.HOST ?? '0.0.0.0',
+    trustedProxy: parseTrustedProxy(env),
     webBase: env.XRPDOMAINS_WEB_BASE ?? 'https://xrpdomains.xyz',
     rateLimit: {
       enabled: bool(env.RATE_LIMIT_ENABLED, true),

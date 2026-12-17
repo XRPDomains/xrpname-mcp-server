@@ -42,12 +42,12 @@ describe('Metrics.render', () => {
     expect(out).toContain('mcp_cache_events_total{result="miss"} 1');
   });
 
-  it('sanitizes label values', () => {
+  it('never emits client-chosen label values (XRP-06)', () => {
     const m = new Metrics();
     m.recordRequest('we"ird\ntool', 'ok', 0.1);
     const out = m.render();
     expect(out).not.toContain('we"ird');
-    expect(out).toContain('we_ird_tool');
+    expect(out).toContain('mcp_requests_total{tool="unknown",outcome="ok"} 1');
   });
 
   it('always emits the uptime gauge', () => {

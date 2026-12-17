@@ -18,8 +18,38 @@ export interface Cache {
   close(): Promise<void>;
 }
 
-class MemoryCache implements Cache {
+/** Entries above which every write also sweeps a bounded slice of the map (XRP-06). */
+const SWEEP_THRESHOLD = 1024;
+/** Max entries examined per sweep step - keeps each write O(1) amortised. */
+const SWEEP_BUDGET = 64;
+
+export class MemoryCache implements Cache {
   private store = new Map<string, { value: unknown; expiresAt: number }>();
+  private sweeper: Iterator<[string, { value: unknown; expiresAt: number }]> | null = null;
+
+  /** Number of stored entries (expired ones included until swept). */
+  size(): number {
+    return this.store.size;
+  }
+
+  /**
+   * Remove expired entries, examining at most `budget` of them, resuming where
+   * the previous step stopped. Never removes an unexpired entry.
+   */
+  private sweep(budget = SWEEP_BUDGET): void {
+    if (this.store.size <= SWEEP_THRESHOLD) return;
+    const now = Date.now();
+    for (let i = 0; i < budget; i++) {
+      if (!this.sweeper) this.sweeper = this.store.entries();
+      const n = this.sweeper.next();
+      if (n.done) {
+        this.sweeper = null;
+        break;
+      }
+      const [k, v] = n.value;
+      if (now > v.expiresAt) this.store.delete(k);
+    }
+  }
 
   async get<T>(key: string): Promise<T | null> {
     const hit = this.store.get(key);
@@ -38,11 +68,7 @@ class MemoryCache implements Cache {
 
   async set<T>(key: string, value: T, ttlSeconds: number): Promise<void> {
     this.store.set(key, { value, expiresAt: Date.now() + ttlSeconds * 1000 });
-    if (this.store.size > 5000) {
-      // cheap eviction: drop expired entries
-      const now = Date.now();
-      for (const [k, v] of this.store) if (now > v.expiresAt) this.store.delete(k);
-    }
+    this.sweep();
   }
 
   async del(...keys: string[]): Promise<void> {
@@ -54,6 +80,7 @@ class MemoryCache implements Cache {
     const hit = this.store.get(key);
     if (!hit || now > hit.expiresAt) {
       this.store.set(key, { value: 1, expiresAt: now + ttlSeconds * 1000 });
+      this.sweep(); // incr-only keys (rate-limit windows) are reclaimed too
       return 1;
     }
     const next = (typeof hit.value === 'number' ? hit.value : 0) + 1;

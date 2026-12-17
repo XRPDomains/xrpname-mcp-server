@@ -20,6 +20,7 @@
  * NOT using a DB on purpose: the volume is small, and a self-contained JSON
  * store keeps the dependency/audit surface tiny (same rationale as metrics.ts).
  */
+import { KNOWN_TOOLS, KNOWN_METHODS } from './labels.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -38,21 +39,9 @@ const ARGS_MAX_CHARS = 300; // truncate stored tool arguments
 const X402_RECENT_MAX = 25; // ring buffer size for the x402 activity log
 const AUDIT_MAX = 200; // ring buffer size for the unified activity/audit trail (paginated)
 
-// The real XRPName tools (mirrors src/tools/index.ts). The public dashboard only
-// shows these — scanner-injected names (run_shell, delete_user, __probe…) are
-// recorded but filtered out of tools / recent / audit so the page isn't misleading.
-const KNOWN_TOOLS = new Set([
-  'check_domains',
-  'recommend_domain',
-  'get_domain_profile',
-  'check_tx_status',
-  'check_order_status',
-  'get_pending_offers',
-  'get_portfolio',
-  'resolve_address',
-  'register_domain',
-  'set_primary_domain',
-]);
+// The real XRPName tools live in ./labels.ts (KNOWN_TOOLS). The public dashboard
+// only shows those; other names are folded into one bucket (XRP-06).
+const MAX_AGENT_KEYS = 200; // distinct client names kept before folding into "other"
 
 // Directory crawlers / health probes that only `initialize` + `tools/list` to
 // index or monitor the server — NOT real end-user clients. Kept out of the
@@ -380,7 +369,8 @@ export class Analytics {
     const s = this.store;
 
     // method breakdown (all-time)
-    const method = clean(input.method || 'unknown');
+    // Bounded keys (XRP-06): unknown methods/tools/agents fold into one bucket.
+    const method = KNOWN_METHODS.has(input.method) ? input.method : 'other';
     s.methods[method] = (s.methods[method] ?? 0) + 1;
 
     if (input.outcome === 'error') {
@@ -392,12 +382,15 @@ export class Analytics {
       s.allTime.connections += 1;
       b.connections += 1;
 
-      const name = clean(input.agentName || 'unknown');
+      const rawName = clean(input.agentName || 'unknown');
+      const name = s.agents[rawName] || Object.keys(s.agents).length < MAX_AGENT_KEYS ? rawName : 'other';
       s.agents[name] = s.agents[name] ?? { connections: 0, toolCalls: 0 };
       s.agents[name].connections += 1;
       b.agents[name] = (b.agents[name] ?? 0) + 1;
 
-      const ver = clean(`${name}@${input.agentVersion || '?'}`);
+      const rawVer = clean(`${name}@${input.agentVersion || '?'}`);
+      const ver =
+        s.agentVersions[rawVer] || Object.keys(s.agentVersions).length < MAX_AGENT_KEYS ? rawVer : 'other';
       s.agentVersions[ver] = (s.agentVersions[ver] ?? 0) + 1;
 
       // unique client (hashed) — for unique-visitor counts
@@ -418,7 +411,7 @@ export class Analytics {
     }
 
     if (input.tool) {
-      const tool = clean(input.tool);
+      const tool = KNOWN_TOOLS.has(input.tool) ? input.tool : 'unknown';
       s.allTime.toolCalls += 1;
       b.toolCalls += 1;
       b.tools[tool] = (b.tools[tool] ?? 0) + 1;

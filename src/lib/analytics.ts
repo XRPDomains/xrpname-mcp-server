@@ -680,7 +680,13 @@ export class Analytics {
       clients,
       probes,
       series, // daily; dashboard rolls up to weekly/monthly
-      recent: s.recent.filter((r) => KNOWN_TOOLS.has(r.tool)).slice(-25).reverse(), // known tools only, newest first
+      // Known tools only, newest first. Public rows are allow-listed (XRP-04): what
+      // was called and how it went, never the arguments (domains, refcodes...).
+      recent: s.recent
+        .filter((r) => KNOWN_TOOLS.has(r.tool))
+        .slice(-25)
+        .reverse()
+        .map((r) => (detail ? r : { ts: r.ts, tool: r.tool, agent: r.agent, outcome: r.outcome })),
     };
 
     // x402 on-chain activity — public-safe (tx hashes on-ledger, payer shortened).
@@ -700,17 +706,16 @@ export class Analytics {
       recent: x.recent.slice(-15).reverse(),
     };
 
-    // per-request audit trail (public-safe: cid opaque, terms shortened, hash
-    // digest, country coarse). The raw IP is emitted ONLY in the token-gated
-    // detail view — stripped from the public snapshot.
+    // per-request audit trail. Public rows are built from an allow-list (XRP-04):
+    // opaque client id, action, outcome, coarse country, salted digest. Tool
+    // arguments, refused x402 targets and raw IPs appear ONLY in the token-gated
+    // detail view. `terms` is public only for settled x402 payments, where it is
+    // "<amount> <asset> -> <payTo>" (on-ledger data), never a looked-up name.
     out.audit = (s.audit ?? [])
       .filter((a) => a.action && (a.action.indexOf('x402 ') === 0 || KNOWN_TOOLS.has(a.action)))
       .slice(-AUDIT_MAX)
       .reverse()
-      .map((a) => {
-        const { ip, ...pub } = a;
-        return detail ? { ...pub, ip: ip ?? null } : pub;
-      });
+      .map((a) => (detail ? { ...a, ip: a.ip ?? null } : publicAudit(a)));
 
     if (detail) {
       out.methods = s.methods;
@@ -718,6 +723,23 @@ export class Analytics {
     }
     return out;
   }
+}
+
+/** Allow-listed public view of one audit row (XRP-04). */
+function publicAudit(a: AuditEntry): Record<string, unknown> {
+  const settledX402 = a.kind === 'x402' && typeof a.state === 'string' && a.state.indexOf('tx:') === 0;
+  return {
+    ts: a.ts,
+    cid: a.cid,
+    action: a.action,
+    terms: settledX402 ? a.terms : null,
+    state: a.state,
+    tokens: a.tokens,
+    hash: a.hash,
+    geo: a.geo ?? null,
+    client: a.client ?? null,
+    kind: a.kind,
+  };
 }
 
 /** Distinct hashed clients seen across the last `windowDays` day buckets. */

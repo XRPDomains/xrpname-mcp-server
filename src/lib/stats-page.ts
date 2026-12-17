@@ -393,9 +393,9 @@ export const STATS_HTML = `<!doctype html>
     if(!all.length){ show('auditpanel',false); return; }
     show('auditpanel',true);
     var a=all.filter(function(e){
-      // Drop pre-upgrade tool rows that predate the client/query capture (they
-      // carry no client or args — nothing to show). x402 rows are always kept.
-      if(!isX402(e) && !e.args && !e.client) return false;
+      // Detail view: drop pre-upgrade tool rows with neither client nor args.
+      // Public view never carries args (privacy), so keep its rows.
+      if(token && !isX402(e) && !e.args && !e.client) return false;
       if(auditFilter==='all') return true;
       return auditFilter==='x402' ? isX402(e) : !isX402(e);
     });
